@@ -220,6 +220,18 @@ function getLastEntry(logs, exId, beforeWeek) {
   return matches.sort((a, b) => b.week - a.week)[0];
 }
 
+const DAY_DEFS_H2 = [
+  { key: "mon", label: "Monday", mins: 45 },
+  { key: "tue", label: "Tuesday", mins: 45 },
+  { key: "thu", label: "Thursday", mins: 45 },
+  { key: "sat", label: "Saturday", mins: 90 },
+];
+function getDayDefs(template, equipment) {
+  if (template !== "hyrox2") return DAY_DEFS;
+  // The weekend session always uses the internal key "sat" so logs stay consistent; only the label changes.
+  return DAY_DEFS_H2.map((d) => (d.key === "sat" && equipment?.weekendSun ? { ...d, label: "Sunday" } : d));
+}
+const isFixedTemplate = (t) => t === "raceprep" || t === "hyrox2";
 const DAY_DEFS = [
   { key: "mon", label: "Monday", mins: 45 },
   { key: "tue", label: "Tuesday", mins: 45 },
@@ -453,6 +465,7 @@ const STRENGTH_TEMPLATES = [
   { id: "531", name: "Wendler 5/3/1", blurb: "4-week waves off a 90%-of-1RM training max. One heavy top set each week, training max climbs each cycle." },
   { id: "rpt", name: "Reverse Pyramid (RPT)", blurb: "One heavy top set, then two lighter back-off sets with a couple more reps." },
   { id: "doubleprog", name: "Double Progression", blurb: "Hold a weight across a 6-10 rep range — only add weight once every set hits 9-10 reps." },
+  { id: "hyrox2", name: "Hyrox #2: Singles Build", blurb: "4 sessions a week for a single-athlete race: Strength + Wall Balls, a Run day (5K minimum), Sled Strength, and a Saturday Hyrox sim with 1km runs. Built for fat loss and a stronger sled push." },
   { id: "raceprep", name: "Race Prep — Endurance/HIIT", blurb: "Final-weeks block: 40-min endurance + HIIT sessions, no pull-ups or overhead pressing, strength kept ticking over, Saturday Hyrox sim kept, auto-tapers into race week." },
   { id: "simplesinister", name: "Simple & Sinister", blurb: "Pavel Tsatsouline's kettlebell standard: swings + Turkish get-ups, most days, building toward your heaviest bell." },
 ];
@@ -691,6 +704,292 @@ function buildRacePrepDay(dayKey, week, profile, equipment) {
   return null;
 }
 
+/* =========================================================================
+   HYROX #2 — SINGLES BUILD (4 sessions a week)
+   Mon Strength + Wall Balls · Tue Run (5K minimum) · Thu Sled Strength · Sat Single-athlete Hyrox sim
+   Stages are keyed off PROGRAM_WEEKS (set from block start date -> race date), so the plan
+   stretches or squeezes to fit however many weeks sit between the two.
+   ======================================================================= */
+function h2Phases() {
+  const W = PROGRAM_WEEKS;
+  const pre = Math.max(2, W - 6);
+  const base = Math.max(1, Math.round(pre * 0.45));
+  const build = Math.max(1, pre - base);
+  const specific = Math.max(1, W - base - build - 2);
+  let c = 1;
+  const mk = (id, name, n, focus) => { const range = [c, c + n - 1]; c += n; return { id, name, range, focus }; };
+  return [
+    mk("base", "Base", base, "Aerobic base, leg strength, learn the stations"),
+    mk("build", "Build", build, "More run volume, heavier legs, sled power"),
+    mk("specific", "Race Specific", specific, "Full single-athlete sims at race effort"),
+    mk("sharpen", "Sharpen", 1, "Cut volume, keep the intensity"),
+    mk("race", "Race Week", 1, "Fresh legs, race plan"),
+  ];
+}
+function h2Stage(week) {
+  const list = h2Phases();
+  const p = list.find((x) => week >= x.range[0] && week <= x.range[1]) || list[list.length - 1];
+  return { ...p, left: Math.max(0, PROGRAM_WEEKS - week) };
+}
+function h2Deload(week) { const s = h2Stage(week); return (s.id === "base" || s.id === "build") && week % 4 === 0; }
+// Non-deload weeks completed before this one, inside the named phases (drives the run progression).
+function h2Count(week, ids) {
+  let n = 0;
+  for (let w = 1; w < week; w++) { if (ids.includes(h2Stage(w).id) && !h2Deload(w)) n++; }
+  return n;
+}
+function h2Pct(week) {
+  const s = h2Stage(week);
+  const len = s.range[1] - s.range[0] + 1;
+  const t = len > 1 ? (week - s.range[0]) / (len - 1) : 0;
+  const [lo, hi] = { base: [0.65, 0.72], build: [0.72, 0.78], specific: [0.75, 0.8], sharpen: [0.65, 0.65], race: [0.55, 0.55] }[s.id];
+  const p = lo + (hi - lo) * t;
+  return h2Deload(week) ? p * 0.85 : p;
+}
+function h2Sets(week) {
+  const s = h2Stage(week);
+  if (s.id === "race") return 2;
+  if (h2Deload(week)) return 2;
+  return s.id === "specific" ? 4 : 3;
+}
+const r5 = (x) => Math.round(x / 5) * 5;
+
+function h2WallBallBlock(week, equipment) {
+  const s = h2Stage(week);
+  const care = equipment?.shoulderCare !== false;
+  const real = !!equipment?.wallball;
+  const kb = nearestFrom(KB_WEIGHTS, 12);
+  const db = roundAdjDb(14);
+  const moveA = real ? "Wall balls" : `Goblet squats, single DB (${db}kg)`;
+  const moveB = real ? "Wall balls" : care ? `KB squat + drive (${kb}kg, KB to chin height)` : `KB thrusters (${kb}kg)`;
+  const how = real ? "Real wall balls: 6kg ball to the 3m target." : care ? "Shoulder care is on: drive hard from the legs and stop the KB at chin height, no overhead lockout." : "Squat deep, drive hard, KB to full overhead lockout.";
+  let total;
+  if (s.id === "race") total = 40;
+  else if (s.id === "sharpen" || h2Deload(week)) total = 60;
+  else if (s.id === "base") total = 60 + 10 * Math.min(3, h2Count(week, ["base"]));
+  else total = 100;
+  let blocks;
+  if (s.id === "specific") {
+    blocks = [
+      { name: "100 reps for time", detail: "Target 6-7 min. Break it 25/25/25/25 with 15-20s rests, alternate A and B every 25. Even cadence, about 12 reps a minute." },
+      { name: `A: ${moveA}`, detail: how },
+      { name: `B: ${moveB}`, detail: "Same sets, same rhythm." },
+    ];
+  } else if (s.id === "build") {
+    blocks = [
+      { name: "4 x 25 reps, 60s rest", detail: "Alternate A and B each set. Settle into a cadence you could hold for 100." },
+      { name: `A: ${moveA}`, detail: how },
+      { name: `B: ${moveB}`, detail: "Same sets, same rhythm." },
+    ];
+  } else {
+    blocks = [
+      { name: `EMOM ${total / 10} min`, detail: "10 reps every minute, alternate A and B each minute. Rest whatever is left of the minute." },
+      { name: `A: ${moveA}`, detail: how },
+      { name: `B: ${moveB}`, detail: "Same 10 reps." },
+    ];
+  }
+  return { blocks, label: `${total} WALL BALL REPS` };
+}
+
+function h2MonDay(week, profile, equipment, warmup, mk) {
+  const s = h2Stage(week);
+  const care = equipment?.shoulderCare !== false;
+  const eng = equipment?.rower ? "Row" : "Ski Erg";
+  const pct = h2Pct(week);
+  const sets = h2Sets(week);
+  const reps = { base: "8", build: "6", specific: "5", sharpen: "5", race: "5" }[s.id];
+  const sq = profile?.squat ? roundBar(profile.squat * pct) : null;
+  const bn = profile?.swissBench ? roundBar(profile.swissBench * pct) : null;
+  const noRm = "Set your 1RM in Settings for a weight recommendation";
+  const wb = h2WallBallBlock(week, equipment);
+  const note = care ? "Shoulder care is on: Swiss bar bench stays (neutral grip), rows replace pull-ups, nothing overhead. Stop any lift that pinches." : "Superset the lifts to keep the session moving.";
+
+  if (s.id === "race") {
+    return { dayType: "Race Week: Primer", mins: 30, note: "Short, light, fresh. Nothing to prove this week.", warmup,
+      strength: [mk("squat", "Back Squat (light)", "20kg barbell + plates, squat rack", 2, "5", sq, { liftKey: "squat", note: sq == null ? noRm : undefined })],
+      conditioning: [...wb.blocks, { name: `${eng}: 4 x 20s hard, 40s easy`, detail: "Smooth and quick, finish feeling fresh." }],
+      conditioningLabel: wb.label, condHeading: "WALL BALL PRIMER" };
+  }
+  const strength = [
+    mk("squat", "Back Squat", "20kg barbell + plates, squat rack", sets, reps, sq, { liftKey: "squat", note: sq == null ? noRm : undefined }),
+    mk("bench", "Swiss Bar Bench Press", "28kg Swiss bar", Math.min(3, sets), reps, bn, { liftKey: "swissBench", note: bn == null ? noRm : undefined }),
+    care ? mk("row", "Single-arm DB row", "adjustable dumbbells", 3, "10/side") : mk("pullup", "Weighted pull-ups", "pull-up bar + dip belt", 3, "3-5"),
+  ];
+  const intervals = s.id === "sharpen" ? 6 : 8;
+  return { dayType: "Strength + Wall Balls", mins: 45, note, warmup, strength,
+    conditioning: [...wb.blocks, { name: `${eng} intervals: ${intervals} x (30s hard, 30s easy)`, detail: `${intervals} min total. Hips drive it, arms follow. This is the fat-burn finisher.` }],
+    conditioningLabel: wb.label, condHeading: "WALL BALL ENGINE" };
+}
+
+function h2RunDay(week, warmup, mk) {
+  const s = h2Stage(week);
+  const deload = h2Deload(week);
+  const nc = (name, detail) => ({ name, detail, noCount: true });
+  const prehab = [
+    mk("calf", "Single-leg calf raises", "bodyweight or a DB", 3, "12/leg", null, { trackWeight: false }),
+    mk("slrdl", "Single-leg RDL (DB)", "adjustable dumbbells", 2, "8/leg"),
+    mk("sideplank", "Side plank", "bodyweight", 2, "30s/side", null, { trackWeight: false }),
+  ];
+  const base = { dayType: "Run Day", warmup, strength: prehab, strengthHeading: "RUNNER'S PREHAB (AFTER THE RUN)", condHeading: "RUN" };
+
+  if (s.id === "race") {
+    return { ...base, dayType: "Race Week: Easy 5K", mins: 35, note: "Minimum 5K, all easy. You should finish feeling you could go again.",
+      conditioning: [nc("Easy run, 5 km", "RPE 4-5, fully conversational. Treadmill at 1% incline or outside."), nc("4 x 20s strides", "Smooth and quick, walk back to recover.")], conditioningLabel: "5 KM EASY" };
+  }
+  if (s.id === "sharpen") {
+    return { ...base, dayType: "Run Day: Race Pace", mins: 45, note: "Sharper, not longer. About 6 km in total.",
+      conditioning: [nc("Warm-up, 1.5 km easy", "Build gently, RPE 4-5."), nc("3 x 1 km at Hyrox race effort", "RPE 7, 90s walk/jog between. Hold the same pace on all three."), nc("Cool-down, 1.5 km easy", "Walk the last 2 minutes.")], conditioningLabel: "3 x 1 KM" };
+  }
+  if (s.id === "base" || deload) {
+    const c = h2Count(week, ["base"]);
+    const dist = deload ? 5 : Math.min(7, 5 + 0.5 * c);
+    return { ...base, dayType: deload ? "Run Day: Easy 5K (Deload)" : "Run Day: Aerobic Base", mins: r5(dist * 6.5 + 4),
+      note: deload ? "Deload week: keep it easy, the 5K minimum still counts." : "Easy aerobic running is what builds the engine. Slow enough to talk in full sentences.",
+      conditioning: [nc(`Easy run, ${dist} km`, "RPE 5-6, conversational. Treadmill at 1% incline or outside. Don't chase pace."), ...(c >= 1 && !deload ? [nc("4 x 20s strides", "Quick and relaxed, walk back to recover.")] : [])],
+      conditioningLabel: `${dist} KM EASY` };
+  }
+  const k = h2Count(week, ["build", "specific"]);
+  const type = k % 3;
+  if (type === 0) {
+    const reps = s.id === "specific" ? Math.min(6, 5 + Math.floor(k / 3)) : 4 + Math.min(1, Math.floor(k / 3));
+    const rest = s.id === "specific" ? "45-60s walk/jog" : "90s walk/jog";
+    const eff = s.id === "specific" ? "Hyrox race effort (RPE 7). Keep every km within 10-15s of the first." : "Hard but controlled (RPE 7-8).";
+    return { ...base, dayType: "Run Day: 1km Repeats", mins: r5(reps * 6.5 + 17), note: `About ${reps + 2} km in total. Weekday runs stay around 45-55 min, and the full 8 x 1km race rehearsal happens in your weekend sim.`,
+      conditioning: [nc("Warm-up, 1 km easy", "Build gently, RPE 4-5."), nc(`${reps} x 1 km`, `${eff} Rest ${rest}.`), nc("Cool-down, 1 km easy", "Walk the last 2 minutes.")], conditioningLabel: `${reps} x 1 KM` };
+  }
+  if (type === 1) {
+    const mins = s.id === "specific" ? 25 : 20 + Math.min(3, Math.floor(k / 3));
+    return { ...base, dayType: "Run Day: Tempo", mins: r5(mins + 17), note: "Comfortably hard: you can say a few words, not a sentence.",
+      conditioning: [nc("Warm-up, 10 min easy", "Build gently, RPE 4-5."), nc(`${mins} min tempo`, "RPE 7 and steady. Even pace beats a fast start."), nc("Cool-down, 5 min easy", "Walk the last 2 minutes.")], conditioningLabel: `${mins} MIN TEMPO` };
+  }
+  const km = Math.min(7.5, 6 + 0.5 * Math.floor(k / 2));
+  return { ...base, dayType: "Run Day: Long Run", mins: r5(km * 6.5 + 4), note: "Your long run, kept to about 45 min on a weekday. Slow and steady, it builds the aerobic base for 8km of race running.",
+    conditioning: [nc(`Long run, ${km} km`, "RPE 5-6, conversational. Take water if it's over 8 km. Last 1 km a touch quicker if you feel good.")], conditioningLabel: `${km} KM LONG` };
+}
+
+function h2ThuDay(week, profile, equipment, warmup, mk) {
+  const s = h2Stage(week);
+  const pct = h2Pct(week);
+  const sets = h2Sets(week);
+  const reps = { base: "6", build: "5", specific: "4", sharpen: "3", race: "3" }[s.id];
+  const dl = profile?.trapDeadlift ? roundBar(profile.trapDeadlift * pct) : null;
+  const noRm = "Set your 1RM in Settings for a weight recommendation";
+  const kb20 = nearestFrom(KB_WEIGHTS, 20);
+  const db = roundAdjDb(16);
+
+  if (s.id === "race") {
+    return { dayType: "Race Week: Legs Opener", mins: 25, note: "Light activation only. Stay fresh.", warmup,
+      strength: [
+        mk("goblet", "KB goblet squat", `${kb20}kg kettlebell`, 2, "8", kb20),
+        mk("stepup", "Bodyweight step-ups", "box or bench", 2, "8/leg", null, { trackWeight: false }),
+      ],
+      conditioning: [{ name: "Farmer's carry (moderate)", detail: "2 x 40m, tall posture, easy grip." }], conditioningLabel: "ACTIVATION", condHeading: "FINISHER" };
+  }
+  const strength = [
+    mk("deadlift", "Trap Bar Deadlift", "25kg trap bar", sets, reps, dl, { liftKey: "trapDeadlift", note: dl == null ? noRm : undefined }),
+    mk("lunge", "Heavy walking lunges", "vest + dumbbells", s.id === "sharpen" ? 2 : 3, "20m", null, { note: "Think 'push the floor away', the same leg drive you use leaning into a sled." }),
+    ...(s.id === "sharpen" ? [] : [
+      mk("stepup", "Weighted step-ups (high box)", "vest or dumbbells", 3, "8/leg"),
+      mk("split", "Bulgarian split squat", `adjustable dumbbells (${db}kg each to start)`, 3, "8/leg", db),
+    ]),
+  ];
+  const rounds = s.id === "base" ? 2 : 3;
+  const conditioning = s.id === "sharpen" ? [] : [
+    { name: `${rounds} rounds, steady`, detail: "Minimal rest between moves. The carry builds the grip and trunk you need behind a sled." },
+    { name: `Kettlebell swings (${kb20}kg)`, detail: "15 reps" },
+    { name: "Farmer's carry (heavy)", detail: "40m, trap bar or heavy DBs" },
+    { name: `KB goblet squat (${kb20}kg)`, detail: "10 reps" },
+  ];
+  return { dayType: "Leg Strength", mins: s.id === "sharpen" ? 35 : 45, note: "Leg strength for the sled. The sled work itself (push, drag, pull) lives in your weekend session, since it needs outdoor space.",
+    warmup, strength, strengthHeading: "LEG STRENGTH", conditioning, conditioningLabel: conditioning.length ? `${rounds} ROUNDS` : "", condHeading: "FINISHER" };
+}
+
+function h2SimSession(week, equipment) {
+  const s = h2Stage(week);
+  const care = equipment?.shoulderCare !== false;
+  const real = { sled: !!equipment?.sledPush, row: !!equipment?.rower, wb: !!equipment?.wallball };
+  const rd = (x, step) => Math.round(x / step) * step;
+  const warmup = dynamicWarmup("sat").map((w) => (care && /scap pull-ups/i.test(w.name) ? { ...w, name: "Arm circles + gentle shoulder rolls", detail: "Small, pain-free range, nothing loaded" } : w));
+
+  if (s.id === "race") {
+    return { dayType: "Race Weekend", mins: 20, note: "If you race today, run your own race. If your race is the other weekend day, today is a 15 min easy jog, 4 strides and mobility only.", warmup,
+      sim: { title: "Race plan", intro: "Single-athlete race: 8 x 1km runs, 8 stations. Pace the first half like you have 90 minutes left in the tank.", stations: [
+        { name: "Runs 1-3", detail: "10-15s per km slower than goal pace. Hold back, nose-breathing early." },
+        { name: "Ski Erg (1000m)", detail: "Smooth, long pulls, hips drive it. Don't sprint it." },
+        { name: "Sled push (50m)", detail: "Low and steady, short fast steps. Take a breath at the turn if you need one." },
+        { name: "Sled pull (50m)", detail: "Hips low, hand over hand, keep the rope tight." },
+        { name: "Burpee broad jumps (80m)", detail: "Step-back burpee if needed, steady rhythm." },
+        { name: "Row, farmer's carry, lunges", detail: "Settle into each, don't rush the transitions." },
+        { name: "Wall balls (100)", detail: "Sets of 15-20 from the start. Short breaks beat grinding to failure." },
+      ] } };
+  }
+  let n, f;
+  if (s.id === "base") { n = 4; f = 0.5; }
+  else if (s.id === "build") { n = 6; f = 0.75; }
+  else if (s.id === "specific") { n = s.left === 4 || s.left === 3 ? 8 : 6; f = 1; }
+  else { n = 4; f = 1; }
+  if (h2Deload(week)) n = Math.max(3, n - 1);
+
+  // Base and build weekends open with a fresh-legs sled block (the weakness), then run the
+  // other stations. From the specific phase on, the sled stations sit inside the full sim instead.
+  const sledFirst = s.id === "base" || s.id === "build";
+  const kb24 = nearestFrom(KB_WEIGHTS, 24);
+  const wbMove = real.wb ? "Wall balls" : care ? "KB squat + drive" : "KB thrusters";
+  const defs = {
+    ski: { name: `Ski Erg, ${rd(1000 * f, 50)}m`, detail: "Hips drive it, long smooth pulls. Race distance is 1000m for a single athlete." },
+    push: real.sled
+      ? { name: `Sled push, ${rd(50 * f, 5)}m`, detail: "Low hips, flat back, short fast steps. Race distance is 50m." }
+      : { name: `Sled drag, forward (belt/harness), ${rd(50 * f, 5)}m`, detail: "Push stand-in. Race distance is 50m. Heavy, short fast steps, drive through the legs." },
+    pull: { name: `Sled pull, ${rd(50 * f, 5)}m (rope, hand over hand)`, detail: care ? "Race distance is 50m. Smooth and light-moderate while the shoulder settles." : "Race distance is 50m. Hips low, keep the rope tight." },
+    bbj: { name: `Burpee broad jumps, ${rd(80 * f, 10)}m`, detail: "Race distance is 80m. Step-back burpee with a small hop forward if the knees complain." },
+    row: real.row
+      ? { name: `Row, ${rd(1000 * f, 50)}m`, detail: "Race distance is 1000m. Steady power off the legs." }
+      : { name: `KB swings (${kb24}kg), ${rd(100 * f, 10)} reps`, detail: "No rower: heavy swings stand in for the 1000m row." },
+    carry: { name: `Farmer's carry, ${rd(200 * f, 50)}m`, detail: "Trap bar or heavy DBs, in 50m lengths. Race distance is 200m." },
+    lunge: { name: `Weighted walking lunges, ${rd(100 * f, 25)}m`, detail: "Vest + DBs. Race distance is 100m." },
+    wb: { name: `${wbMove}, ${rd(100 * f, 5)} reps`, detail: "Race is 100 reps. Sets of 15-25 with short breaks, even cadence." },
+  };
+  const order = ["ski", "push", "pull", "bbj", "row", "carry", "lunge", "wb"];
+  let chosen;
+  if (sledFirst) {
+    const pool = ["ski", "bbj", "row", "carry", "lunge"];
+    const extras = seededShuffle(pool, week * 31 + 7).slice(0, Math.max(0, n - 1));
+    chosen = order.filter((k) => k === "wb" || extras.includes(k));
+  } else {
+    const pool = ["ski", "pull", "bbj", "row", "carry", "lunge"];
+    const extras = seededShuffle(pool, week * 31 + 7).slice(0, Math.max(0, n - 2));
+    chosen = order.filter((k) => k === "push" || k === "wb" || extras.includes(k));
+  }
+  const stations = chosen.map((k) => defs[k]);
+  if (sledFirst) {
+    const dist = s.id === "base" ? 20 : 25;
+    const sets = h2Deload(week) ? 4 : 6;
+    stations.unshift(
+      { name: `SLED BLOCK FIRST (no runs): ${sets} x ${dist}m ${real.sled ? "sled push" : "forward sled drag"}`, detail: `${real.sled ? "Low hips, flat back, short fast steps." : "Belt or harness, rope to the sled, lean in and drive through the legs."} Heavy enough that ${dist}m takes 25-30s. Rest 60-90s between. Do this while your legs are fresh.` },
+      { name: "Sled pull, 4 x 25m (rope, hand over hand)", detail: care ? "Light-moderate load and smooth pulls while the shoulder settles." : "Keep the rope tight, hips low, steady hand over hand." },
+    );
+  }
+  const effort = {
+    base: "Run 1km between stations at RPE 6 and treat the stations as practice: smooth transitions, good technique.",
+    build: "Run 1km between stations at RPE 7. Keep each station controlled, not maxed.",
+    specific: "Race rehearsal: run 1km between stations at race effort (RPE 7-8). Try to keep your last run within 15s of the first.",
+    sharpen: "Short and sharp: full race distances on fewer stations. Feel quick and finish fresh.",
+  }[s.id];
+  const mins = Math.round((chosen.length * 10 + 8 + (sledFirst ? 20 : 0)) / 5) * 5;
+  return { dayType: sledFirst ? "Sled Work + Hyrox Sim" : "Hyrox Sim (Single)", mins,
+    note: sledFirst ? "Weekend session: heavy sled work first while you're fresh, then the stations and 1km runs. Wall balls are in every week." : "Full single-athlete distances. Sled push and wall balls are in every sim, because those are the two to improve.", warmup,
+    sim: { title: sledFirst ? `Sled block + ${chosen.length} stations` : `Hyrox Sim: ${chosen.length} stations`, intro: `${sledFirst ? "Do the sled block first, then " : ""}${effort.charAt(0).toLowerCase() === effort.charAt(0) ? effort : (sledFirst ? effort.charAt(0).toLowerCase() + effort.slice(1) : effort)} Every run is 1km.`, stations } };
+}
+
+function buildHyrox2Day(dayKey, week, profile, equipment) {
+  const mk = (id, name, eq, sets, reps, weightKg, extra) => ({ id: `${dayKey}-h2-${id}`, name, equipment: eq, sets, reps, weightKg: weightKg ?? null, trackWeight: true, ...(extra || {}) });
+  if (dayKey === "mon") return h2MonDay(week, profile, equipment, dynamicWarmup("mon"), mk);
+  if (dayKey === "tue") return h2RunDay(week, racePrepWarmup("sat").slice(1, 4), mk);
+  if (dayKey === "thu") return h2ThuDay(week, profile, equipment, dynamicWarmup("thu"), mk);
+  if (dayKey === "sat") return h2SimSession(week, equipment);
+  return null;
+}
+
 function buildDaySession(dayKey, week, profile, logs, equipment, template = "default") {
   const phase = getPhase(week);
   const deload = isDeload(week);
@@ -700,6 +999,7 @@ function buildDaySession(dayKey, week, profile, logs, equipment, template = "def
   const override = logs[wKey(week)]?.days?.[dayKey]?.finisherOverride;
   const finisherFor = (d) => override || finishers[d];
 
+  if (template === "hyrox2") return buildHyrox2Day(dayKey, week, profile, equipment);
   if (template === "raceprep") return buildRacePrepDay(dayKey, week, profile, equipment);
 
   if (template === "simplesinister" && ["mon", "tue", "thu", "fri"].includes(dayKey)) {
@@ -784,32 +1084,83 @@ async function saveKey(key, value) {
    SOUND
    ======================================================================= */
 let _audioCtx = null;
+let _keepEl = null;
+const _keepReasons = new Set();
+// iOS routes Web Audio through the "ambient" session, which the ringer/silent switch mutes, and
+// it leaves the context suspended after backgrounding. Two things keep the beeps reliable:
+// (1) ask for a "playback" audio session and play a silent looping <audio> while a timer is live,
+// (2) never throw the context away (a new one made outside a tap starts muted on iOS) — just
+// keep trying to resume it, and make every beep wait for the context to actually be running.
+function setupAudioSession() {
+  try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}
+}
+function silentWavUrl() {
+  const n = 8000, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, "data"); v.setUint32(40, n * 2, true);
+  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+}
+// Reason-counted so the interval timer and the rest timer can both ask for it without
+// one switching it off under the other. Call with on=true from a tap where you can.
+function keepAudioAlive(reason, on) {
+  try {
+    if (on) _keepReasons.add(reason); else _keepReasons.delete(reason);
+    if (_keepReasons.size > 0) {
+      if (!_keepEl) {
+        _keepEl = new Audio(silentWavUrl());
+        _keepEl.loop = true;
+        _keepEl.setAttribute("playsinline", "");
+      }
+      if (_keepEl.paused) { const pr = _keepEl.play(); if (pr && pr.catch) pr.catch(() => {}); }
+    } else if (_keepEl && !_keepEl.paused) {
+      _keepEl.pause();
+    }
+  } catch (e) {}
+}
 function getAudioCtx() {
   if (_audioCtx && _audioCtx.state === "closed") _audioCtx = null;
   if (!_audioCtx) {
-    try { _audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
+    try {
+      _audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      _audioCtx.onstatechange = () => {
+        if (_audioCtx && _audioCtx.state !== "running" && _audioCtx.state !== "closed") { try { _audioCtx.resume().catch(() => {}); } catch (e) {} }
+      };
+    } catch (e) { return null; }
   }
-  // iOS can leave the context "suspended" or "interrupted" after certain interruptions
-  // (calls, other audio apps, etc). If resume() fails, ditch this context so the next call builds a fresh one.
-  if (_audioCtx.state === "suspended" || _audioCtx.state === "interrupted") {
-    const stale = _audioCtx;
-    stale.resume().catch(() => {
-      try { stale.close(); } catch (e) {}
-      if (_audioCtx === stale) _audioCtx = null;
-    });
-  }
+  if (_audioCtx.state !== "running") { try { _audioCtx.resume().catch(() => {}); } catch (e) {} }
+  if (_keepReasons.size > 0 && _keepEl && _keepEl.paused) { const pr = _keepEl.play(); if (pr && pr.catch) pr.catch(() => {}); }
   return _audioCtx;
+}
+// Call from a real tap (start, resume, "time it"): sets the audio session, resumes the context,
+// and plays a one-sample silent buffer, which is the classic iOS unlock.
+function primeAudio() {
+  setupAudioSession();
+  const ctx = getAudioCtx();
+  try {
+    if (ctx) { const src = ctx.createBufferSource(); src.buffer = ctx.createBuffer(1, 1, 22050); src.connect(ctx.destination); src.start(0); }
+  } catch (e) {}
 }
 function beep(freq = 880, dur = 150, vol = 0.15, type = "sine") {
   try {
     const ctx = getAudioCtx();
     if (!ctx) return;
-    const o = ctx.createOscillator(); const g = ctx.createGain();
-    o.type = type;
-    o.frequency.value = freq; o.connect(g); g.connect(ctx.destination);
-    g.gain.setValueAtTime(vol, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur / 1000);
-    o.start(); o.stop(ctx.currentTime + dur / 1000 + 0.02);
+    const asked = Date.now();
+    const play = () => {
+      try {
+        const t = ctx.currentTime + 0.01;
+        const o = ctx.createOscillator(); const g = ctx.createGain();
+        o.type = type;
+        o.frequency.value = freq; o.connect(g); g.connect(ctx.destination);
+        g.gain.setValueAtTime(vol, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + dur / 1000);
+        o.start(t); o.stop(t + dur / 1000 + 0.02);
+      } catch (e) {}
+    };
+    if (ctx.state === "running") play();
+    else ctx.resume().then(() => { if (ctx.state === "running" && Date.now() - asked < 2000) play(); }).catch(() => {});
   } catch (e) {}
 }
 // Short high pip — used for the 3-2-1 countdown cues.
@@ -950,9 +1301,10 @@ function ExerciseCard({ ex, week, logs, dayType, onSave }) {
   const [restRemaining, setRestRemaining] = useState(null);
 
   useEffect(() => {
-    if (restRemaining == null) return;
-    getAudioCtx(); // self-heal if the context got suspended mid-rest (e.g. mute switch toggled)
-    if (restRemaining <= 0) { bell(); setRestRemaining(null); return; }
+    if (restRemaining == null) { keepAudioAlive("rest", false); return; }
+    getAudioCtx(); // keep trying to resume if the context got suspended mid-rest
+    keepAudioAlive("rest", true);
+    if (restRemaining <= 0) { bell(); keepAudioAlive("rest", false); setRestRemaining(null); return; }
     if (restRemaining <= 3) pip();
     const id = setTimeout(() => setRestRemaining((r) => (r == null ? null : r - 1)), 1000);
     return () => clearTimeout(id);
@@ -986,7 +1338,7 @@ function ExerciseCard({ ex, week, logs, dayType, onSave }) {
     }
     persist(next, weight, rpe, nextReps);
     if (!wasDone && next[i] && next.filter(Boolean).length < ex.sets) {
-      setRestRemaining(recommendRestSeconds(ex));
+      primeAudio(); setRestRemaining(recommendRestSeconds(ex));
     } else if (wasDone) {
       setRestRemaining(null); // un-checking a set cancels any running rest
     }
@@ -1163,21 +1515,24 @@ function useTimerEngine() {
   // Public start(): kicks off a 10-second "get ready" countdown with 3-2-1 pips,
   // then hands off to actuallyStart() once it hits zero.
   const start = () => {
-    getAudioCtx(); // unlock/create audio context inside this user-gesture tap
+    primeAudio(); keepAudioAlive("timer", true); // unlock audio inside this user-gesture tap
     setPreRemaining(10);
     setPreCounting(true);
   };
-  const skipPreCountdown = () => { getAudioCtx(); setPreCounting(false); actuallyStart(); };
+  const skipPreCountdown = () => { primeAudio(); keepAudioAlive("timer", true); setPreCounting(false); actuallyStart(); };
   const pause = () => {
     // For Time has no fixed end — stopping it IS "the timer ending", so confirm with a bell.
     if (cfg.mode === "fortime") bell();
     setRunning(false);
   };
-  const resume = () => { getAudioCtx(); setRunning(true); };
+  const resume = () => { primeAudio(); keepAudioAlive("timer", true); setRunning(true); };
   const reset = () => {
     setRunning(false); setPreCounting(false); setFinished(false); setElapsed(0); setRounds(0); setReps(0); setPhaseIdx(0);
     setPhaseRemaining((buildPhases(cfg)[0] || {}).seconds || 0);
   };
+
+  // Release the silent keep-alive audio once nothing is running.
+  useEffect(() => { if (!running && !preCounting) keepAudioAlive("timer", false); }, [running, preCounting]);
 
   // Pre-start countdown ticker
   useEffect(() => {
@@ -1713,18 +2068,20 @@ function estimateMainWeight(template, liftKey, profile, logs, week) {
   const oneRm = profile[liftKey];
   if (!oneRm) return null;
   if (template === "default") return mainLiftWeight(profile, logs, liftKey, week);
-  if (template === "simplesinister" || template === "raceprep") return null; // not a barbell-1RM progression under these templates
+  if (template === "simplesinister" || isFixedTemplate(template)) return null; // not a barbell-1RM progression under these templates
   const entries = buildMainEntries(template, "summary", liftKey, "", "", profile, logs, week, 4, "6-8");
   return entries && entries[0] ? entries[0].weightKg : null;
 }
 
 function ProgramSummary({ profile, logs, week, template }) {
   const [expanded, setExpanded] = useState(false);
-  const phase = getPhase(week);
+  const isH2 = template === "hyrox2";
+  const phaseList = isH2 ? h2Phases() : PHASES;
+  const phase = isH2 ? h2Stage(week) : getPhase(week);
   const liftLabels = { squat: "Squat", swissBench: "Bench", trapDeadlift: "Deadlift", ohp: "OHP" };
   const tmpl = STRENGTH_TEMPLATES.find((t) => t.id === template) || STRENGTH_TEMPLATES[0];
 
-  const deltas = (template === "simplesinister" || template === "raceprep")
+  const deltas = isFixedTemplate(template) ? [] : template === "simplesinister"
     ? (() => {
         const w1 = simpleSinisterWeight(1), wNow = simpleSinisterWeight(week);
         return wNow > w1 ? [{ label: "KB Swings", delta: wNow - w1 }] : [];
@@ -1743,7 +2100,9 @@ function ProgramSummary({ profile, logs, week, template }) {
         {PROGRAM_WEEKS}-week Hyrox build · Week {week} of {PROGRAM_WEEKS} · <span style={{ fontWeight: 600 }}>{template === "raceprep" ? racePrepStage(week).name : phase.name}</span>
       </div>
       <div style={{ fontFamily: FONT_BODY, fontSize: 15, color: C.textDim, marginTop: 4, lineHeight: 1.5 }}>
-        {template === "raceprep"
+        {isH2
+          ? `Hyrox #2 (singles): 4 sessions a week. Runs are 5K minimum, the sled push gets its own day, wall balls are practised twice a week, and the last 2 weeks taper into race day. ${phase.focus}.`
+          : template === "raceprep"
           ? "Race Prep: endurance and HIIT first, strength held at maintenance. Tapers automatically into race week."
           : template === "default"
           ? `Working sets run ${Math.round(phase.intensity[0] * 100)}%→${Math.round(phase.intensity[1] * 100)}% of your 1RM this phase, ${phase.id === "peak" ? "no deload — stay fresh" : phase.id === "race" ? "tapering into race week" : "deloading every 4th week"}.`
@@ -1771,13 +2130,13 @@ function ProgramSummary({ profile, logs, week, template }) {
 
       {expanded && (
         <div style={{ marginTop: 10 }}>
-          {PHASES.map((p) => (
+          {phaseList.map((p) => (
             <div key={p.id} style={{ padding: "8px 0", borderTop: `1px solid ${C.lineFaint}` }}>
               <div style={{ fontFamily: FONT_BODY, fontWeight: 600, color: p.id === phase.id ? C.hazard : C.text, fontSize: 15 }}>
                 {p.name} · Weeks {p.range[0]}-{p.range[1]}
               </div>
               <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.textDim, marginTop: 2 }}>
-                {Math.round(p.intensity[0] * 100)}%→{Math.round(p.intensity[1] * 100)}% of 1RM · {p.sets} sets · {p.focus}
+                {isH2 ? p.focus : `${Math.round(p.intensity[0] * 100)}%→${Math.round(p.intensity[1] * 100)}% of 1RM · ${p.sets} sets · ${p.focus}`}
               </div>
             </div>
           ))}
@@ -1787,15 +2146,39 @@ function ProgramSummary({ profile, logs, week, template }) {
   );
 }
 
-function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta, week, setWeek, engine, onOpenTimer, onTimeWorkout, activeDay, setActiveDay }) {
+function TimedResults({ results, kind, onRemove }) {
+  const list = (results || []).filter((r) => (r.kind || "cond") === kind);
+  if (list.length === 0) return null;
+  return (
+    <div style={{ background: C.hazardDim, border: `1px solid ${C.hazard}`, borderRadius: 8, padding: 12, margin: "10px 0" }}>
+      <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.hazard, letterSpacing: 1, marginBottom: 6 }}>TIMED RESULT{list.length > 1 ? "S" : ""}</div>
+      {list.map((r, i) => (
+        <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, padding: "4px 0" }}>
+          <div>
+            <div style={{ fontFamily: FONT_BODY, fontWeight: 600, color: C.text, fontSize: 18 }}>{r.result}</div>
+            <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.textDim }}>
+              Finished {new Date(r.date).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} · {fmtCompletedDate(r.date)}
+            </div>
+          </div>
+          <button onClick={() => onRemove(r)} title="Remove this result" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}><Trash2 size={14} color={C.textFaint} /></button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta, week, setWeek, engine, onOpenTimer, onTimeWorkout, activeDay, setActiveDay, blockStart }) {
   const [quoteIdx] = useState(() => Math.floor(Math.random() * QUOTES.length));
   const [tipIdx] = useState(() => Math.floor(Math.random() * TIPS.length));
   const [showFinisherPicker, setShowFinisherPicker] = useState(false);
 
-  const phase = getPhase(week);
-  const deload = isDeload(week);
-  const phaseIdx = PHASES.findIndex((p) => p.id === phase.id);
-  const sessions = useMemo(() => DAY_DEFS.map((d) => ({ ...d, session: buildDaySession(d.key, week, profile, logs, equipment, template) })).map((s) => ({ ...s, mins: s.session?.mins || s.mins })), [week, profile, logs, equipment, template]);
+  const isH2 = template === "hyrox2";
+  const phaseList = isH2 ? h2Phases() : PHASES;
+  const phase = isH2 ? h2Stage(week) : getPhase(week);
+  const deload = isH2 ? h2Deload(week) : isDeload(week);
+  const phaseIdx = phaseList.findIndex((p) => p.id === phase.id);
+  const startsIn = blockStart ? Math.ceil((new Date(blockStart) - new Date()) / 86400000) : 0;
+  const sessions = useMemo(() => getDayDefs(template, equipment).map((d) => ({ ...d, session: buildDaySession(d.key, week, profile, logs, equipment, template) })).map((s) => ({ ...s, mins: s.session?.mins || s.mins })), [week, profile, logs, equipment, template]);
   const active = activeDay ? sessions.find((s) => s.key === activeDay) : null;
   const wk = wKey(week);
 
@@ -1844,30 +2227,32 @@ function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta
         {session?.sim ? (
           <>
             <SimBlock sim={session.sim} />
-            <button onClick={() => onTimeWorkout(session.sim.title, session.sim.stations)} style={{ marginTop: 14, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, background: C.signalDim, border: `1px solid ${C.signal}`, borderRadius: 8, padding: "12px", color: C.signal, fontFamily: FONT_DISPLAY, fontSize: 18, letterSpacing: 1, textTransform: "uppercase", cursor: "pointer" }}>
+            <button onClick={() => onTimeWorkout(session.sim.title, session.sim.stations, { dayKey: active.key, week, kind: "sim" })} style={{ marginTop: 14, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, background: C.signalDim, border: `1px solid ${C.signal}`, borderRadius: 8, padding: "12px", color: C.signal, fontFamily: FONT_DISPLAY, fontSize: 18, letterSpacing: 1, textTransform: "uppercase", cursor: "pointer" }}>
               <TimerIcon size={16} /> Time this session
             </button>
+            <TimedResults results={dayMeta?.timedResults} kind="sim" onRemove={(r) => saveDayMeta(active.key, { timedResults: (dayMeta.timedResults || []).filter((x) => x !== r) })} />
           </>
         ) : (
           <>
-            <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, letterSpacing: 1, margin: "16px 0 8px" }}>STRENGTH</div>
+            <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, letterSpacing: 1, margin: "16px 0 8px" }}>{session.strengthHeading || "STRENGTH"}</div>
             {session.strength.map((ex) => <ExerciseCard key={ex.id} ex={ex} week={week} logs={logs} dayType={session.dayType} onSave={saveEntry} />)}
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "20px 0 8px" }}>
-              <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, letterSpacing: 1 }}>CONDITIONING · {session.conditioningLabel || "MIXED SESSION"}</div>
-              <button onClick={() => onTimeWorkout(`${session.dayType} Finisher`, session.conditioning)} style={{ display: "flex", alignItems: "center", gap: 4, background: "none", border: "none", color: C.signal, fontFamily: FONT_MONO, fontSize: 15, cursor: "pointer" }}><TimerIcon size={13} /> Time it</button>
+              <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, letterSpacing: 1 }}>{session.condHeading || "CONDITIONING"} · {session.conditioningLabel || "MIXED SESSION"}</div>
+              <button onClick={() => onTimeWorkout(`${session.dayType} Finisher`, session.conditioning, { dayKey: active.key, week, kind: "cond" })} style={{ display: "flex", alignItems: "center", gap: 4, background: "none", border: "none", color: C.signal, fontFamily: FONT_MONO, fontSize: 15, cursor: "pointer" }}><TimerIcon size={13} /> Time it</button>
             </div>
             {FINISHER_META[session.conditioningKey] && (
               <div style={{ fontFamily: FONT_DISPLAY, fontSize: 19, color: C.signal, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 8 }}>
                 {FINISHER_META[session.conditioningKey].label}
               </div>
             )}
-            {session.conditioning.map((c, i) => (
+            {(session.conditioning || []).map((c, i) => (
               <div key={i} style={{ background: C.bgCard, border: `1px solid ${C.line}`, borderRadius: 8, padding: 14, marginBottom: 8 }}>
                 <div style={{ fontFamily: FONT_BODY, fontWeight: 600, color: C.text, fontSize: 18 }}>{c.name}</div>
                 <div style={{ fontFamily: FONT_BODY, fontSize: 16, color: C.textDim, marginTop: 3 }}>{c.detail}</div>
-                <RepsStepper value={conditioningReps[i]} onChange={(v) => saveDayMeta(active.key, { conditioningReps: { ...conditioningReps, [i]: v } })} />
+                {!c.noCount && <RepsStepper value={conditioningReps[i]} onChange={(v) => saveDayMeta(active.key, { conditioningReps: { ...conditioningReps, [i]: v } })} />}
               </div>
             ))}
+            <TimedResults results={dayMeta?.timedResults} kind="cond" onRemove={(r) => saveDayMeta(active.key, { timedResults: (dayMeta.timedResults || []).filter((x) => x !== r) })} />
             {showFinisherPicker ? (
               <FinisherPicker
                 activeKey={session.conditioningKey}
@@ -1875,7 +2260,7 @@ function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta
                 onSelect={(key) => { saveDayMeta(active.key, { finisherOverride: key }); setShowFinisherPicker(false); }}
                 onClose={() => setShowFinisherPicker(false)}
               />
-            ) : template === "raceprep" ? null : (
+            ) : isFixedTemplate(template) ? null : (
               <button onClick={() => setShowFinisherPicker(true)} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, background: "none", border: `1px dashed ${C.line}`, borderRadius: 8, padding: "10px", color: C.textDim, fontFamily: FONT_MONO, fontSize: 15, letterSpacing: 0.5, cursor: "pointer", marginBottom: 8 }}>
                 <RotateCcw size={13} /> Select New Workout
               </button>
@@ -1909,6 +2294,13 @@ function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta
         </div>
       </div>
 
+      {isH2 && startsIn > 0 && (
+        <div style={{ background: C.signalDim, border: `1px solid ${C.signal}`, borderRadius: 10, padding: 14, marginBottom: 16 }}>
+          <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.signal, letterSpacing: 1, marginBottom: 4 }}>BLOCK STARTS {new Date(blockStart).toLocaleDateString()}</div>
+          <div style={{ fontFamily: FONT_BODY, fontSize: 16, color: C.text, lineHeight: 1.5 }}>{startsIn} day{startsIn === 1 ? "" : "s"} to go. Week 1 is below so you can preview it. Until then: easy walks, mobility, and getting the food routine set up.</div>
+        </div>
+      )}
+
       <ProgramSummary profile={profile} logs={logs} week={week} template={template} />
 
       <MiniTimerBar engine={engine} onOpen={onOpenTimer} sticky={false} />
@@ -1921,12 +2313,12 @@ function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta
       </div>
 
       <div style={{ display: "flex", gap: 3, marginBottom: 6 }}>
-        {PHASES.map((p, i) => (
+        {phaseList.map((p, i) => (
           <div key={p.id} style={{ flex: p.range[1] - p.range[0] + 1, height: 5, borderRadius: 3, background: C.hazard, opacity: i === phaseIdx ? 1 : i < phaseIdx ? 0.5 : 0.2 }} />
         ))}
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 22 }}>
-        <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textDim }}>PHASE {phaseIdx + 1}/5 · <span style={{ color: C.text, fontWeight: 700 }}>{phase.name.toUpperCase()}</span> — {phase.focus}</div>
+        <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textDim }}>PHASE {phaseIdx + 1}/{phaseList.length} · <span style={{ color: C.text, fontWeight: 700 }}>{phase.name.toUpperCase()}</span> — {phase.focus}</div>
         <PlateStack level={phaseIdx + 1} />
       </div>
 
@@ -1961,6 +2353,15 @@ function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta
           </button>
         );
       })}
+
+      {isH2 && (
+        <div style={{ background: C.bgRaised, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14, marginTop: 8, marginBottom: 10 }}>
+          <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.hazard, letterSpacing: 1, marginBottom: 6 }}>REST DAYS + FAT LOSS</div>
+          <div style={{ fontFamily: FONT_BODY, fontSize: 16, color: C.textDim, lineHeight: 1.55 }}>
+            Wed, Fri and the other weekend day: no hard training. Aim for 8-10k steps every day, and one optional easy 30-45 min walk, bike or incline treadmill (conversational pace) on a rest day. For fat loss, keep a modest daily deficit (around 300-500 kcal) in MyFitnessPal with protein high (roughly 1.6-2.2g per kg), and don't cut further in the last 2 weeks before the race. The 4 hard sessions are the training, so the rest-day work stays easy.
+          </div>
+        </div>
+      )}
 
       <div style={{ background: C.bgRaised, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14, marginTop: 8, marginBottom: 16 }}>
         <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.signal, letterSpacing: 1, marginBottom: 6 }}>COACH TIP</div>
@@ -2018,7 +2419,7 @@ function useWakeLock() {
     // Safari/iOS only actually grants Wake Lock (and unsuspends AudioContext) inside a real
     // user gesture — a request on page load or a visibility change alone is often silently
     // ignored. Re-requesting on every tap guarantees it catches a genuine gesture and stays held.
-    const onGesture = () => { requestLock(); getAudioCtx(); };
+    const onGesture = () => { requestLock(); setupAudioSession(); getAudioCtx(); };
     document.addEventListener("touchend", onGesture, { passive: true });
     document.addEventListener("click", onGesture);
 
@@ -2031,13 +2432,15 @@ function useWakeLock() {
   }, [requestLock]);
 }
 
-const DEFAULT_EQUIPMENT = { adjustableBench: false, rower: false, wallball: false };
+const DEFAULT_EQUIPMENT = { adjustableBench: false, rower: false, wallball: false, sledPush: false, shoulderCare: true, weekendSun: false };
 
-function SettingsModal({ equipment, onSaveEquipment, template, onSaveTemplate, profile, onSaveOneRMs, raceDate, programWeeks, currentWeek, onSetRaceDay, onExportData, onImportData, onReset, onClose }) {
+function SettingsModal({ equipment, onSaveEquipment, template, onSaveTemplate, profile, onSaveOneRMs, raceDate, programWeeks, currentWeek, onSetRaceDay, onStartNewBlock, blockStart, onExportData, onImportData, onReset, onClose }) {
   const [local, setLocal] = useState(equipment);
   const [localTemplate, setLocalTemplate] = useState(template);
   const [oneRMs, setOneRMs] = useState({ squat: profile.squat, swissBench: profile.swissBench, trapDeadlift: profile.trapDeadlift, ohp: profile.ohp });
   const [localRaceDate, setLocalRaceDate] = useState(raceDate || "");
+  const [newStart, setNewStart] = useState(blockStart || "2027-01-04");
+  const [newRace, setNewRace] = useState("2027-04-24");
   const fileInputRef = useRef(null);
   const toggle = (key) => setLocal((l) => ({ ...l, [key]: !l[key] }));
   const handleFileChange = (e) => {
@@ -2059,6 +2462,9 @@ function SettingsModal({ equipment, onSaveEquipment, template, onSaveTemplate, p
     { key: "adjustableBench", label: "Adjustable Bench", detail: "Unlocks Incline DB Bench Press as a Tuesday accessory" },
     { key: "rower", label: "Rower", detail: "Adds Row as a finisher option, and swaps in real rowing on the Hyrox sim" },
     { key: "wallball", label: "Wall Ball", detail: "Adds Wall Balls as a finisher option, and swaps in real wall balls on the Hyrox sim" },
+    { key: "sledPush", label: "Sled with push handles", detail: "Hyrox #2 block: swaps the forward sled drag for a real sled push in your weekend session" },
+    { key: "weekendSun", label: "Weekend session on Sunday", detail: "Hyrox #2 block: moves the weekend session to Sunday, so Saturday is the rest day" },
+    { key: "shoulderCare", label: "Shoulder care mode", detail: "Hyrox #2 block: rows instead of pull-ups, wall-ball style squats stop at chin height, lighter sled pull" },
   ];
   const rmFields = [
     { key: "squat", label: "Back Squat" },
@@ -2153,6 +2559,20 @@ function SettingsModal({ equipment, onSaveEquipment, template, onSaveTemplate, p
           {raceDate ? "Update Race Day" : "Set Race Day"}
         </button>
 
+        <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.hazard, letterSpacing: 1, margin: "26px 0 10px" }}>NEW HYROX BLOCK</div>
+        <div style={{ fontFamily: FONT_BODY, fontSize: 15, color: C.textDim, marginBottom: 12, lineHeight: 1.5 }}>
+          Starts a fresh 4-day singles build (Hyrox #2) from your start date to race day. A backup file downloads first, your old logs are archived in this browser, and Week 1 starts clean. Your 1RMs and equipment stay.
+        </div>
+        <label style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.text, fontWeight: 600, display: "block", marginBottom: 4 }}>Block start (a Monday)</label>
+        <input type="date" value={newStart} onChange={(e) => setNewStart(e.target.value)}
+          style={{ width: "100%", background: C.bgCard, border: `1px solid ${C.line}`, borderRadius: 6, padding: "10px 12px", color: C.text, fontFamily: FONT_MONO, fontSize: 16, boxSizing: "border-box", outline: "none", colorScheme: "dark", marginBottom: 8 }} />
+        <label style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.text, fontWeight: 600, display: "block", marginBottom: 4 }}>Race day</label>
+        <input type="date" value={newRace} onChange={(e) => setNewRace(e.target.value)}
+          style={{ width: "100%", background: C.bgCard, border: `1px solid ${C.line}`, borderRadius: 6, padding: "10px 12px", color: C.text, fontFamily: FONT_MONO, fontSize: 16, boxSizing: "border-box", outline: "none", colorScheme: "dark", marginBottom: 8 }} />
+        <button onClick={() => onStartNewBlock(newStart, newRace)} style={{ width: "100%", background: C.hazard, border: "none", borderRadius: 8, padding: "12px", color: "#1A1A1A", fontFamily: FONT_DISPLAY, fontSize: 17, letterSpacing: 1, textTransform: "uppercase", cursor: "pointer" }}>
+          Start New Hyrox Block
+        </button>
+
         <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.textFaint, letterSpacing: 1, margin: "26px 0 10px" }}>PROGRAM</div>
         <button onClick={onReset} style={{ width: "100%", background: "none", border: `1px solid ${C.hazard}`, borderRadius: 8, padding: "12px", color: C.hazard, fontFamily: FONT_DISPLAY, fontSize: 17, letterSpacing: 1, textTransform: "uppercase", cursor: "pointer" }}>
           Reset Program
@@ -2177,6 +2597,7 @@ function App() {
   const [timerContext, setTimerContext] = useState(null);
   const [raceDate, setRaceDate] = useState(null);
   const [programWeeksState, setProgramWeeksState] = useState(BASE_PROGRAM_WEEKS);
+  const [blockStart, setBlockStart] = useState(null);
   const engine = useTimerEngine();
   useWakeLock();
 
@@ -2190,9 +2611,10 @@ function App() {
       const wk = await loadKey("currentWeek", 1);
       const rd = await loadKey("raceDate", null);
       const pw = await loadKey("programWeeks", BASE_PROGRAM_WEEKS);
+      const bs = await loadKey("blockStart", null);
       setProgramLength(pw || BASE_PROGRAM_WEEKS); // must happen before any component reads PHASES
       setProfile(p); setLogs(l || {}); setTimerLogs(tl || []); setEquipment({ ...DEFAULT_EQUIPMENT, ...(eq || {}) }); setTemplate(tmpl || "default"); setWeek(wk || 1);
-      setRaceDate(rd || null); setProgramWeeksState(pw || BASE_PROGRAM_WEEKS);
+      setRaceDate(rd || null); setProgramWeeksState(pw || BASE_PROGRAM_WEEKS); setBlockStart(bs || null);
     })();
   }, []);
 
@@ -2209,6 +2631,25 @@ function App() {
     await saveKey("programWeeks", newTotal);
     setShowSettings(false);
     window.alert(`Program set to ${newTotal} weeks total — your taper now lands on race week, aligned to ${race.toLocaleDateString()}.`);
+  };
+
+  const handleStartNewBlock = async (startStr, raceStr) => {
+    if (!startStr || !raceStr) { window.alert("Pick both a block start date and a race date."); return; }
+    const days = Math.round((new Date(raceStr) - new Date(startStr)) / 86400000);
+    if (days < 49) { window.alert("That's under 8 weeks between start and race day. Pick a start date at least 8 weeks before the race."); return; }
+    if (!window.confirm("Start the new Hyrox block? A backup file downloads first, your current logs are archived in this browser, and Week 1 starts fresh. Your 1RMs and equipment stay.")) return;
+    handleExportData();
+    const total = Math.floor(days / 7) + 1;
+    const arch = await loadKey("archive", []);
+    arch.push({ archivedAt: new Date().toISOString(), template, raceDate, programWeeks: programWeeksState, logs });
+    await saveKey("archive", arch);
+    setProgramLength(total);
+    setProgramWeeksState(total); setRaceDate(raceStr); setBlockStart(startStr); setTemplate("hyrox2");
+    setLogs({}); setWeek(1); setActiveDay(null);
+    await saveKey("logs", {}); await saveKey("currentWeek", 1); await saveKey("template", "hyrox2");
+    await saveKey("raceDate", raceStr); await saveKey("programWeeks", total); await saveKey("blockStart", startStr);
+    setShowSettings(false);
+    window.alert(`New block set: ${total} weeks, Week 1 starts ${new Date(startStr).toLocaleDateString()}, race day ${new Date(raceStr).toLocaleDateString()}.`);
   };
 
   const updateWeek = useCallback((w) => {
@@ -2243,7 +2684,7 @@ function App() {
   };
 
   const handleExportData = () => {
-    const data = { profile, logs, timerLogs, equipment, template, currentWeek: week, raceDate, programWeeks: programWeeksState, exportedAt: new Date().toISOString(), appVersion: "my-trainer-v1" };
+    const data = { profile, logs, timerLogs, equipment, template, currentWeek: week, raceDate, programWeeks: programWeeksState, blockStart, exportedAt: new Date().toISOString(), appVersion: "my-trainer-v1" };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -2266,6 +2707,7 @@ function App() {
     if (data.currentWeek) { setWeek(data.currentWeek); await saveKey("currentWeek", data.currentWeek); }
     if (data.programWeeks) { setProgramLength(data.programWeeks); setProgramWeeksState(data.programWeeks); await saveKey("programWeeks", data.programWeeks); }
     if (data.raceDate) { setRaceDate(data.raceDate); await saveKey("raceDate", data.raceDate); }
+    if (data.blockStart) { setBlockStart(data.blockStart); await saveKey("blockStart", data.blockStart); }
     setShowSettings(false);
     window.alert("Backup restored.");
   };
@@ -2292,20 +2734,33 @@ function App() {
   }, [week]);
 
   const onLogTimerResult = (result) => {
+    const ctx = timerContext;
     setTimerLogs((prev) => {
-      const next = [...prev, { ...result, week }];
+      const next = [...prev, { ...result, week: ctx?.week || week }];
       saveKey("timerLogs", next);
       return next;
     });
+    // Timed from inside a day? Attach the result to that day too, so it shows on the day screen.
+    if (ctx?.dayKey) {
+      setLogs((prev) => {
+        const wk = wKey(ctx.week || week);
+        const day = prev[wk] || { week: ctx.week || week, entries: {}, days: {} };
+        const cur = day.days?.[ctx.dayKey] || {};
+        const timed = [...(cur.timedResults || []), { label: result.label, mode: result.mode, result: result.result, elapsedSeconds: result.elapsedSeconds, rounds: result.rounds, reps: result.reps, date: result.date, kind: ctx.kind || "cond" }];
+        const next = { ...prev, [wk]: { ...day, days: { ...(day.days || {}), [ctx.dayKey]: { ...cur, timedResults: timed } } } };
+        saveKey("logs", next);
+        return next;
+      });
+    }
     setTimerContext(null);
     setTab("program");
   };
 
   // Jumps to the Timer tab pre-loaded with the workout you were looking at,
   // so you can see the moves while the clock runs instead of flipping tabs.
-  const onTimeWorkout = (title, items) => {
-    getAudioCtx(); // this tap is a real gesture — prime audio right here too
-    setTimerContext({ title, items });
+  const onTimeWorkout = (title, items, meta) => {
+    primeAudio(); // this tap is a real gesture — prime audio right here too
+    setTimerContext({ title, items, ...(meta || {}) });
     if (!engine.running) engine.setCfg((c) => ({ ...c, mode: "amrap", amrapMinutes: 12 }));
     setTab("timer");
   };
@@ -2328,7 +2783,7 @@ function App() {
       ) : (
         <>
           {tab === "program" && (
-            <ProgramTab profile={profile} logs={logs} equipment={equipment} template={template} saveEntry={saveEntry} saveDayMeta={saveDayMeta} week={week} setWeek={updateWeek} engine={engine} onOpenTimer={() => setTab("timer")} onTimeWorkout={onTimeWorkout} activeDay={activeDay} setActiveDay={setActiveDay} />
+            <ProgramTab profile={profile} logs={logs} equipment={equipment} template={template} saveEntry={saveEntry} saveDayMeta={saveDayMeta} week={week} setWeek={updateWeek} engine={engine} onOpenTimer={() => setTab("timer")} onTimeWorkout={onTimeWorkout} activeDay={activeDay} setActiveDay={setActiveDay} blockStart={blockStart} />
           )}
           {tab === "timer" && <TimerTab engine={engine} onLogResult={onLogTimerResult} context={timerContext} onClearContext={() => setTimerContext(null)} />}
           {tab === "log" && <LogTab logs={logs} timerLogs={timerLogs} />}
@@ -2336,7 +2791,7 @@ function App() {
           <button onClick={() => setShowSettings(true)} title="Settings" style={{ position: "fixed", top: "calc(env(safe-area-inset-top) + 14px)", right: 14, background: C.bgRaised, border: `1px solid ${C.line}`, borderRadius: 8, width: 34, height: 34, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", zIndex: 25 }}>
             <Settings size={16} color={C.textFaint} />
           </button>
-          {showSettings && <SettingsModal equipment={equipment} onSaveEquipment={handleSaveEquipment} template={template} onSaveTemplate={handleSaveTemplate} profile={profile} onSaveOneRMs={handleSaveOneRMs} raceDate={raceDate} programWeeks={programWeeksState} currentWeek={week} onSetRaceDay={handleSetRaceDay} onExportData={handleExportData} onImportData={handleImportData} onReset={handleReset} onClose={() => setShowSettings(false)} />}
+          {showSettings && <SettingsModal equipment={equipment} onSaveEquipment={handleSaveEquipment} template={template} onSaveTemplate={handleSaveTemplate} profile={profile} onSaveOneRMs={handleSaveOneRMs} raceDate={raceDate} programWeeks={programWeeksState} currentWeek={week} onSetRaceDay={handleSetRaceDay} onStartNewBlock={handleStartNewBlock} blockStart={blockStart} onExportData={handleExportData} onImportData={handleImportData} onReset={handleReset} onClose={() => setShowSettings(false)} />}
         </>
       )}
     </div>
