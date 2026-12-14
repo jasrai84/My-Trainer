@@ -1091,8 +1091,20 @@ const _keepReasons = new Set();
 // (1) ask for a "playback" audio session and play a silent looping <audio> while a timer is live,
 // (2) never throw the context away (a new one made outside a tap starts muted on iOS) — just
 // keep trying to resume it, and make every beep wait for the context to actually be running.
+// "Mix with music" (default ON): use the "ambient" session so beeps play over Spotify etc.
+// instead of stopping it. Trade-off: ambient sound follows the ring/silent switch.
+// Turning it OFF restores the old exclusive "playback" session + silent keep-alive track,
+// which beeps even on silent but pauses other apps' music.
+function mixWithMusic() {
+  try { return localStorage.getItem("mytrainer:mixAudio") !== "false"; } catch (e) { return true; }
+}
+function setMixWithMusic(on) {
+  try { localStorage.setItem("mytrainer:mixAudio", on ? "true" : "false"); } catch (e) {}
+  setupAudioSession();
+  if (on && _keepEl && !_keepEl.paused) { try { _keepEl.pause(); } catch (e) {} }
+}
 function setupAudioSession() {
-  try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}
+  try { if (navigator.audioSession) navigator.audioSession.type = mixWithMusic() ? "ambient" : "playback"; } catch (e) {}
 }
 function silentWavUrl() {
   const n = 8000, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
@@ -1108,6 +1120,9 @@ function silentWavUrl() {
 function keepAudioAlive(reason, on) {
   try {
     if (on) _keepReasons.add(reason); else _keepReasons.delete(reason);
+    // A playing <audio> element makes iOS treat the page as a media player and interrupt
+    // other apps' music, so skip the silent keep-alive track in mix mode.
+    if (mixWithMusic()) { if (_keepEl && !_keepEl.paused) _keepEl.pause(); return; }
     if (_keepReasons.size > 0) {
       if (!_keepEl) {
         _keepEl = new Audio(silentWavUrl());
@@ -1123,6 +1138,7 @@ function keepAudioAlive(reason, on) {
 function getAudioCtx() {
   if (_audioCtx && _audioCtx.state === "closed") _audioCtx = null;
   if (!_audioCtx) {
+    setupAudioSession(); // set the session type before the context exists
     try {
       _audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       _audioCtx.onstatechange = () => {
@@ -1131,7 +1147,7 @@ function getAudioCtx() {
     } catch (e) { return null; }
   }
   if (_audioCtx.state !== "running") { try { _audioCtx.resume().catch(() => {}); } catch (e) {} }
-  if (_keepReasons.size > 0 && _keepEl && _keepEl.paused) { const pr = _keepEl.play(); if (pr && pr.catch) pr.catch(() => {}); }
+  if (!mixWithMusic() && _keepReasons.size > 0 && _keepEl && _keepEl.paused) { const pr = _keepEl.play(); if (pr && pr.catch) pr.catch(() => {}); }
   return _audioCtx;
 }
 // Call from a real tap (start, resume, "time it"): sets the audio session, resumes the context,
@@ -2412,14 +2428,17 @@ function useWakeLock() {
     requestLock();
     const onVisibility = () => {
       // The lock is auto-released whenever the tab/app is backgrounded, so re-acquire on return.
-      if (document.visibilityState === "visible") { requestLock(); getAudioCtx(); }
+      if (document.visibilityState === "visible") { requestLock(); if (_audioCtx) getAudioCtx(); }
     };
     document.addEventListener("visibilitychange", onVisibility);
 
     // Safari/iOS only actually grants Wake Lock (and unsuspends AudioContext) inside a real
     // user gesture — a request on page load or a visibility change alone is often silently
     // ignored. Re-requesting on every tap guarantees it catches a genuine gesture and stays held.
-    const onGesture = () => { requestLock(); setupAudioSession(); getAudioCtx(); };
+    // Audio is only *resumed* here, never created: just opening the app and tapping around
+    // shouldn't touch the audio session (that's what was stopping Spotify). Timer/rest taps
+    // call primeAudio() themselves, which creates and unlocks it when actually needed.
+    const onGesture = () => { requestLock(); if (_audioCtx) getAudioCtx(); };
     document.addEventListener("touchend", onGesture, { passive: true });
     document.addEventListener("click", onGesture);
 
@@ -2442,6 +2461,7 @@ function SettingsModal({ equipment, onSaveEquipment, template, onSaveTemplate, p
   const [newStart, setNewStart] = useState(blockStart || "2027-01-04");
   const [newRace, setNewRace] = useState("2027-04-24");
   const fileInputRef = useRef(null);
+  const [mixMusic, setMixMusic] = useState(mixWithMusic());
   const toggle = (key) => setLocal((l) => ({ ...l, [key]: !l[key] }));
   const handleFileChange = (e) => {
     const file = e.target.files && e.target.files[0];
@@ -2487,6 +2507,21 @@ function SettingsModal({ equipment, onSaveEquipment, template, onSaveTemplate, p
         <input type="file" accept="application/json" ref={fileInputRef} style={{ display: "none" }} onChange={handleFileChange} />
         <button onClick={() => fileInputRef.current.click()} style={{ width: "100%", background: "none", border: `1px solid ${C.line}`, borderRadius: 8, padding: "12px", color: C.textDim, fontFamily: FONT_DISPLAY, fontSize: 17, letterSpacing: 1, textTransform: "uppercase", cursor: "pointer" }}>
           Import Backup
+        </button>
+
+        <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.textFaint, letterSpacing: 1, margin: "26px 0 10px" }}>SOUND</div>
+        <button onClick={() => { const v = !mixMusic; setMixMusic(v); setMixWithMusic(v); }} style={{
+          width: "100%", textAlign: "left", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12,
+          background: C.bgCard, border: `1px solid ${mixMusic ? C.hazard : C.line}`, borderRadius: 8, padding: "12px 14px", cursor: "pointer", marginBottom: 8 }}>
+          <div>
+            <div style={{ fontFamily: FONT_BODY, fontSize: 16, color: C.text, fontWeight: 600 }}>Play over my music</div>
+            <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.textDim, lineHeight: 1.4, marginTop: 3 }}>
+              {mixMusic
+                ? "On: Spotify keeps playing and timer beeps play on top. Beeps are muted if your iPhone's silent switch is on."
+                : "Off: beeps play even on silent, but opening a timer pauses Spotify and other music."}
+            </div>
+          </div>
+          <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: mixMusic ? C.hazard : C.textFaint, flexShrink: 0 }}>{mixMusic ? "ON" : "OFF"}</div>
         </button>
 
         <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.textFaint, letterSpacing: 1, margin: "18px 0 10px" }}>UPDATE 1RMS</div>
