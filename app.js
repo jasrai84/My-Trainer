@@ -1382,7 +1382,7 @@ function ExerciseCard({ ex, week, logs, dayType, onSave }) {
           <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.textFaint, marginBottom: 3 }}>WEIGHT (KG)</div>
           <input type="number" value={weight}
             onChange={(e) => setWeight(e.target.value)}
-            onBlur={() => persist(done, weight, rpe)}
+            onBlur={() => persist(done, weight, rpe, repsPerSet)}
             style={{ width: "100%", background: C.bgRaised, border: `1px solid ${C.line}`, borderRadius: 5, padding: "8px 10px", color: C.text, fontFamily: FONT_MONO, fontSize: 18, boxSizing: "border-box", outline: "none" }} />
         </div>
         <div style={{ flex: 1 }}>
@@ -1394,7 +1394,7 @@ function ExerciseCard({ ex, week, logs, dayType, onSave }) {
           </div>
           <input type="number" min="1" max="10" value={rpe}
             onChange={(e) => setRpe(e.target.value)}
-            onBlur={() => persist(done, weight, rpe)}
+            onBlur={() => persist(done, weight, rpe, repsPerSet)}
             style={{ width: "100%", background: C.bgRaised, border: `1px solid ${C.line}`, borderRadius: 5, padding: "8px 10px", color: C.text, fontFamily: FONT_MONO, fontSize: 18, boxSizing: "border-box", outline: "none" }} />
         </div>
       </div>
