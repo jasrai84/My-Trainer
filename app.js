@@ -830,20 +830,21 @@ function h2RunDay(week, warmup, mk) {
     mk("slrdl", "Single-leg RDL (DB)", "adjustable dumbbells", 2, "8/leg"),
     mk("sideplank", "Side plank", "bodyweight", 2, "30s/side", null, { trackWeight: false }),
   ];
-  const base = { dayType: "Run Day", warmup, strength: prehab, strengthHeading: "RUNNER'S PREHAB (AFTER THE RUN)", condHeading: "RUN" };
+  // condFirst: show the RUN section (and its run log) above the prehab. runType groups runs for the run log.
+  const base = { dayType: "Run Day", warmup, strength: prehab, strengthHeading: "RUNNER'S PREHAB (AFTER THE RUN)", condHeading: "RUN", condFirst: true };
 
   if (s.id === "race") {
-    return { ...base, dayType: "Race Week: Easy 5K", mins: 35, note: "Minimum 5K, all easy. You should finish feeling you could go again.",
+    return { ...base, runType: "easy", dayType: "Race Week: Easy 5K", mins: 35, note: "Minimum 5K, all easy. You should finish feeling you could go again.",
       conditioning: [nc("Easy run, 5 km", "RPE 4-5, fully conversational. Treadmill at 1% incline or outside."), nc("4 x 20s strides", "Smooth and quick, walk back to recover.")], conditioningLabel: "5 KM EASY" };
   }
   if (s.id === "sharpen") {
-    return { ...base, dayType: "Run Day: Race Pace", mins: 45, note: "Sharper, not longer. About 6 km in total.",
+    return { ...base, runType: "racepace", dayType: "Run Day: Race Pace", mins: 45, note: "Sharper, not longer. About 6 km in total.",
       conditioning: [nc("Warm-up, 1.5 km easy", "Build gently, RPE 4-5."), nc("3 x 1 km at Hyrox race effort", "RPE 7, 90s walk/jog between. Hold the same pace on all three."), nc("Cool-down, 1.5 km easy", "Walk the last 2 minutes.")], conditioningLabel: "3 x 1 KM" };
   }
   if (s.id === "base" || deload) {
     const c = h2Count(week, ["base"]);
     const dist = deload ? 5 : Math.min(7, 5 + 0.5 * c);
-    return { ...base, dayType: deload ? "Run Day: Easy 5K (Deload)" : "Run Day: Aerobic Base", mins: r5(dist * 6.5 + 4),
+    return { ...base, runType: "easy", dayType: deload ? "Run Day: Easy 5K (Deload)" : "Run Day: Aerobic Base", mins: r5(dist * 6.5 + 4),
       note: deload ? "Deload week: keep it easy, the 5K minimum still counts." : "Easy aerobic running is what builds the engine. Slow enough to talk in full sentences.",
       conditioning: [nc(`Easy run, ${dist} km`, "RPE 5-6, conversational. Treadmill at 1% incline or outside. Don't chase pace."), ...(c >= 1 && !deload ? [nc("4 x 20s strides", "Quick and relaxed, walk back to recover.")] : [])],
       conditioningLabel: `${dist} KM EASY` };
@@ -854,16 +855,16 @@ function h2RunDay(week, warmup, mk) {
     const reps = s.id === "specific" ? Math.min(6, 5 + Math.floor(k / 3)) : 4 + Math.min(1, Math.floor(k / 3));
     const rest = s.id === "specific" ? "45-60s walk/jog" : "90s walk/jog";
     const eff = s.id === "specific" ? "Hyrox race effort (RPE 7). Keep every km within 10-15s of the first." : "Hard but controlled (RPE 7-8).";
-    return { ...base, dayType: "Run Day: 1km Repeats", mins: r5(reps * 6.5 + 17), note: `About ${reps + 2} km in total. Weekday runs stay around 45-55 min, and the full 8 x 1km race rehearsal happens in your weekend sim.`,
+    return { ...base, runType: "repeats", dayType: "Run Day: 1km Repeats", mins: r5(reps * 6.5 + 17), note: `About ${reps + 2} km in total. Weekday runs stay around 45-55 min, and the full 8 x 1km race rehearsal happens in your weekend sim.`,
       conditioning: [nc("Warm-up, 1 km easy", "Build gently, RPE 4-5."), nc(`${reps} x 1 km`, `${eff} Rest ${rest}.`), nc("Cool-down, 1 km easy", "Walk the last 2 minutes.")], conditioningLabel: `${reps} x 1 KM` };
   }
   if (type === 1) {
     const mins = s.id === "specific" ? 25 : 20 + Math.min(3, Math.floor(k / 3));
-    return { ...base, dayType: "Run Day: Tempo", mins: r5(mins + 17), note: "Comfortably hard: you can say a few words, not a sentence.",
+    return { ...base, runType: "tempo", dayType: "Run Day: Tempo", mins: r5(mins + 17), note: "Comfortably hard: you can say a few words, not a sentence.",
       conditioning: [nc("Warm-up, 10 min easy", "Build gently, RPE 4-5."), nc(`${mins} min tempo`, "RPE 7 and steady. Even pace beats a fast start."), nc("Cool-down, 5 min easy", "Walk the last 2 minutes.")], conditioningLabel: `${mins} MIN TEMPO` };
   }
   const km = Math.min(7.5, 6 + 0.5 * Math.floor(k / 2));
-  return { ...base, dayType: "Run Day: Long Run", mins: r5(km * 6.5 + 4), note: "Your long run, kept to about 45 min on a weekday. Slow and steady, it builds the aerobic base for 8km of race running.",
+  return { ...base, runType: "long", dayType: "Run Day: Long Run", mins: r5(km * 6.5 + 4), note: "Your long run, kept to about 45 min on a weekday. Slow and steady, it builds the aerobic base for 8km of race running.",
     conditioning: [nc(`Long run, ${km} km`, "RPE 5-6, conversational. Take water if it's over 8 km. Last 1 km a touch quicker if you feel good.")], conditioningLabel: `${km} KM LONG` };
 }
 
@@ -1864,6 +1865,261 @@ function CalendarView({ completedDays }) {
 }
 
 /* =========================================================================
+   RUN LOG — distance, time, RPE and date for the hyrox2 run day, kept in
+   its own `runLogs` list (not inside `logs`), so runs survive a new block.
+   One run: { id, date: "YYYY-MM-DD", week, dayKey, blockStart, runType,
+   label, distanceKm, seconds, rpe, createdAt, updatedAt }.
+   Pace is never stored: it's worked out from distance and time.
+   ======================================================================= */
+const RUN_TYPES = [
+  { id: "easy", label: "Easy" },
+  { id: "tempo", label: "Tempo" },
+  { id: "repeats", label: "Repeats" },
+  { id: "long", label: "Long" },
+  { id: "racepace", label: "Race pace" },
+];
+const RUN_TYPE_COLORS = { easy: C.good, tempo: C.hazard, repeats: C.signal, long: "#C79A4F", racepace: "#B58AD0" };
+// These sessions include a warm-up and cool-down, so their pace is an average over the whole session.
+const RUN_AVG_TYPES = ["repeats", "tempo", "racepace"];
+function runTypeLabel(id) { return RUN_TYPES.find((t) => t.id === id)?.label || "Run"; }
+function runPaceNote(runType) { return RUN_AVG_TYPES.includes(runType) ? "avg, whole session" : ""; }
+function todayStr() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+// Reads "YYYY-MM-DD" as a local calendar day. (new Date("2026-12-15") means UTC midnight, which can show as the day before.)
+function parseDay(str) { const [y, m, d] = String(str).split("-").map(Number); return new Date(y, (m || 1) - 1, d || 1); }
+function fmtRunDate(str, opts) { return str ? parseDay(str).toLocaleDateString(undefined, opts || { day: "numeric", month: "short", year: "numeric" }) : ""; }
+function runPaceSec(run) { return run && run.distanceKm > 0 && run.seconds > 0 ? run.seconds / run.distanceKm : null; }
+function fmtPace(sec) { if (sec == null || !isFinite(sec)) return "—"; const t = Math.round(sec); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; }
+function fmtRunTime(sec) { const t = Math.round(sec || 0); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60; return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`; }
+function fmtKm(km) { return (Math.round(km * 100) / 100).toString(); }
+// Oldest first, by the day you ran (not the day you typed it in).
+function compareRuns(a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : String(a.createdAt || "").localeCompare(String(b.createdAt || "")); }
+// The most recent run of the same type that happened before `current`.
+function findPrevRun(runLogs, current) {
+  return (runLogs || []).filter((r) => r.id !== current.id && r.runType === current.runType && compareRuns(r, current) < 0).sort(compareRuns).pop() || null;
+}
+
+function RunLogBox({ session, week, dayKey, blockStart, runLogs, onSave, onRemove }) {
+  // One run per run day: matched on block + week + day, so "week 3" of an old block never mixes in.
+  const existing = (runLogs || []).find((r) => r.week === week && r.dayKey === dayKey && (r.blockStart || null) === (blockStart || null)) || null;
+  const fromRun = (r) => ({
+    km: r ? fmtKm(r.distanceKm) : "",
+    min: r ? String(Math.floor(r.seconds / 60)) : "",
+    sec: r ? String(r.seconds % 60).padStart(2, "0") : "",
+    rpe: r?.rpe != null ? String(r.rpe) : "",
+    date: r?.date || todayStr(),
+  });
+  const [form, setForm] = useState(() => fromRun(existing));
+  const [showScale, setShowScale] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => { setForm(fromRun(existing)); setError(""); // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existing?.id, existing?.updatedAt, week, dayKey]);
+
+  const set = (k) => (e) => { setForm((f) => ({ ...f, [k]: e.target.value })); setError(""); };
+  const runType = existing?.runType || session.runType;
+  const km = parseFloat(String(form.km).replace(",", "."));
+  const mins = parseInt(form.min, 10) || 0;
+  const secs = parseInt(form.sec, 10) || 0;
+  const seconds = mins * 60 + secs;
+  const validKm = km > 0 && km <= 100;
+  const livePace = validKm && seconds > 0 && secs < 60 ? seconds / km : null;
+  const paceNote = runPaceNote(runType);
+  const saved = fromRun(existing);
+  const dirty = !existing || ["km", "min", "sec", "rpe", "date"].some((k) => String(form[k]) !== String(saved[k]));
+
+  const prev = findPrevRun(runLogs, { id: existing?.id, runType, date: form.date || todayStr(), createdAt: existing?.createdAt || new Date().toISOString() });
+  const prevPace = runPaceSec(prev);
+  const diff = livePace != null && prevPace != null ? Math.round(livePace - prevPace) : null;
+
+  const save = () => {
+    const rpe = form.rpe === "" ? null : parseFloat(form.rpe);
+    if (!validKm) return setError("Enter your distance in km, for example 5 or 5.2.");
+    if (secs > 59) return setError("Seconds must be between 0 and 59.");
+    if (seconds <= 0) return setError("Enter your time in minutes and seconds.");
+    if (rpe != null && !(rpe >= 1 && rpe <= 10)) return setError("RPE must be between 1 and 10.");
+    if (!form.date) return setError("Pick the date you ran.");
+    if (form.date > todayStr()) return setError("That date is in the future.");
+    const now = new Date().toISOString();
+    onSave({
+      id: existing?.id || `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      date: form.date, week, dayKey, blockStart: blockStart || null,
+      runType, label: existing?.label || session.dayType,
+      distanceKm: Math.round(km * 100) / 100, seconds, rpe,
+      createdAt: existing?.createdAt || now, updatedAt: now,
+    });
+  };
+  const clear = () => {
+    if (!existing || !window.confirm("Clear this run? Its distance, time and RPE will be removed.")) return;
+    onRemove(existing.id);
+  };
+
+  const label = { fontFamily: FONT_MONO, fontSize: 14, color: C.textFaint, marginBottom: 3 };
+  const inp = { width: "100%", background: C.bgRaised, border: `1px solid ${C.line}`, borderRadius: 5, padding: "8px 10px", color: C.text, fontFamily: FONT_MONO, fontSize: 18, boxSizing: "border-box", outline: "none", minHeight: 44 };
+
+  return (
+    <div style={{ background: C.bgCard, border: `1px solid ${existing ? C.signal : C.line}`, borderRadius: 8, padding: 14, margin: "10px 0" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+        <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.signal, letterSpacing: 1 }}>LOG YOUR RUN</div>
+        {existing && !dirty && <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.good, display: "flex", alignItems: "center", gap: 4 }}><CheckCircle2 size={13} /> Saved</div>}
+      </div>
+
+      <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ flex: 1 }}>
+          <div style={label}>DISTANCE (KM)</div>
+          <input type="text" inputMode="decimal" placeholder="e.g. 5" value={form.km} onChange={set("km")} style={inp} />
+        </div>
+        <div style={{ flex: 1 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 3 }}>
+            <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.textFaint }}>RPE (1-10)</div>
+            <button onClick={() => setShowScale((s) => !s)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex", alignItems: "center" }}>
+              <HelpCircle size={12} color={showScale ? C.hazard : C.textFaint} />
+            </button>
+          </div>
+          <input type="text" inputMode="decimal" placeholder="e.g. 6" value={form.rpe} onChange={set("rpe")} style={inp} />
+        </div>
+      </div>
+      {showScale && (
+        <div style={{ background: C.bgRaised, border: `1px solid ${C.line}`, borderRadius: 6, padding: "10px 12px", marginTop: 8 }}>
+          {[{ v: "8-9", d: "Race effort or harder, only a few words" }, { v: "7", d: "Comfortably hard, short phrases" }, { v: "5-6", d: "Easy, you can talk in full sentences" }, { v: "≤4", d: "Very easy, warm-up pace" }].map((r) => (
+            <div key={r.v} style={{ display: "flex", gap: 8, padding: "3px 0" }}>
+              <span style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.hazard, fontWeight: 700, width: 36, flexShrink: 0 }}>{r.v}</span>
+              <span style={{ fontFamily: FONT_BODY, fontSize: 15.5, color: C.textDim, lineHeight: 1.4 }}>{r.d}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div style={{ marginTop: 10 }}>
+        <div style={label}>TIME (MIN : SEC)</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <input type="text" inputMode="numeric" pattern="[0-9]*" placeholder="min" value={form.min} onChange={set("min")} style={{ ...inp, flex: 1, textAlign: "center" }} />
+          <span style={{ fontFamily: FONT_MONO, fontSize: 22, color: C.textDim }}>:</span>
+          <input type="text" inputMode="numeric" pattern="[0-9]*" placeholder="sec" value={form.sec} onChange={set("sec")} style={{ ...inp, flex: 1, textAlign: "center" }} />
+        </div>
+      </div>
+
+      <div style={{ marginTop: 10 }}>
+        <div style={label}>DATE YOU RAN</div>
+        <input type="date" max={todayStr()} value={form.date} onChange={set("date")} style={{ ...inp, WebkitAppearance: "none", appearance: "none", display: "block", textAlign: "left" }} />
+      </div>
+
+      <div style={{ marginTop: 14, display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.textFaint }}>PACE</span>
+        <span style={{ fontFamily: FONT_DISPLAY, fontSize: 30, color: livePace != null ? C.text : C.textFaint }}>{fmtPace(livePace)}</span>
+        <span style={{ fontFamily: FONT_MONO, fontSize: 16, color: C.textDim }}>/km{paceNote ? ` ${paceNote}` : ""}</span>
+      </div>
+
+      <div style={{ fontFamily: FONT_BODY, fontSize: 16, color: C.textDim, marginTop: 6, lineHeight: 1.45 }}>
+        {prev ? (
+          <>
+            Last {runTypeLabel(runType).toLowerCase()} run ({fmtRunDate(prev.date, { day: "numeric", month: "short" })}): {fmtKm(prev.distanceKm)} km in {fmtRunTime(prev.seconds)}, {fmtPace(prevPace)} /km{paceNote ? ` ${paceNote}` : ""}{prev.rpe != null ? `, RPE ${prev.rpe}` : ""}
+            {diff != null && (
+              <div style={{ fontFamily: FONT_MONO, fontSize: 16, marginTop: 2, color: diff < 0 ? C.good : diff > 0 ? C.hazard : C.textDim }}>
+                {diff < 0 ? `${-diff}s/km faster than last time` : diff > 0 ? `${diff}s/km slower than last time` : "Same pace as last time"}
+              </div>
+            )}
+          </>
+        ) : `No earlier ${runTypeLabel(runType).toLowerCase()} run to compare with yet.`}
+      </div>
+
+      {error && <div style={{ fontFamily: FONT_BODY, fontSize: 16, color: C.hazard, marginTop: 8 }}>{error}</div>}
+
+      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+        <button onClick={save} disabled={!dirty} style={{ flex: 2, background: dirty ? C.signal : "none", border: `1px solid ${C.signal}`, borderRadius: 8, padding: "12px", color: dirty ? "#1A1A1A" : C.signal, fontFamily: FONT_DISPLAY, fontSize: 18, letterSpacing: 1, textTransform: "uppercase", cursor: dirty ? "pointer" : "default", opacity: dirty ? 1 : 0.7 }}>
+          {!existing ? "Save run" : dirty ? "Update run" : "Run saved"}
+        </button>
+        {existing && (
+          <button onClick={clear} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 4, background: "none", border: `1px solid ${C.line}`, borderRadius: 8, padding: "12px", color: C.textDim, fontFamily: FONT_MONO, fontSize: 15, cursor: "pointer" }}>
+            <Trash2 size={14} /> Clear
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Pace over time. Faster pace (a smaller number) is drawn higher, so up means improving.
+function PaceChart({ runs, showLine }) {
+  const W = 360, H = 180, PADL = 46, PADR = 14, PADT = 14, PADB = 30;
+  const pts = runs.map((r) => ({ r, p: runPaceSec(r) })).filter((d) => d.p != null);
+  if (!pts.length) return null;
+  const paces = pts.map((d) => d.p);
+  let lo = Math.min(...paces), hi = Math.max(...paces);
+  if (hi - lo < 20) { const mid = (hi + lo) / 2; lo = mid - 10; hi = mid + 10; }
+  const x = (i) => (pts.length === 1 ? (PADL + W - PADR) / 2 : PADL + (i / (pts.length - 1)) * (W - PADL - PADR));
+  const y = (p) => PADT + ((p - lo) / (hi - lo)) * (H - PADT - PADB);
+  const txt = { fill: "#9CA3A6", fontSize: 14, fontFamily: FONT_MONO };
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: "block" }}>
+      {[0, 0.5, 1].map((t, i) => {
+        const yy = PADT + t * (H - PADT - PADB);
+        return (
+          <g key={i}>
+            <line x1={PADL} x2={W - PADR} y1={yy} y2={yy} stroke="#292D2F" strokeDasharray="3 3" />
+            <text x={PADL - 6} y={yy + 5} textAnchor="end" {...txt}>{fmtPace(lo + t * (hi - lo))}</text>
+          </g>
+        );
+      })}
+      {showLine && pts.length > 1 && <polyline points={pts.map((d, i) => `${x(i)},${y(d.p)}`).join(" ")} fill="none" stroke={RUN_TYPE_COLORS[pts[0].r.runType] || C.signal} strokeWidth="2.5" />}
+      {pts.map((d, i) => <circle key={d.r.id || i} cx={x(i)} cy={y(d.p)} r="4.5" fill={RUN_TYPE_COLORS[d.r.runType] || C.signal} />)}
+      <text x={PADL} y={H - 6} {...txt}>{fmtRunDate(pts[0].r.date, { day: "numeric", month: "short" })}</text>
+      {pts.length > 1 && <text x={W - PADR} y={H - 6} textAnchor="end" {...txt}>{fmtRunDate(pts[pts.length - 1].r.date, { day: "numeric", month: "short" })}</text>}
+    </svg>
+  );
+}
+
+function RunsSection({ runLogs }) {
+  const sorted = useMemo(() => [...(runLogs || [])].sort(compareRuns), [runLogs]);
+  const [filter, setFilter] = useState(() => (sorted.some((r) => r.runType === "easy") ? "easy" : "all"));
+  const types = RUN_TYPES.filter((t) => sorted.some((r) => r.runType === t.id));
+  const shown = filter === "all" ? sorted : sorted.filter((r) => r.runType === filter);
+  const pill = (active) => ({ background: active ? C.signalDim : "none", border: `1px solid ${active ? C.signal : C.line}`, borderRadius: 16, padding: "6px 12px", color: active ? C.text : C.textDim, fontFamily: FONT_MONO, fontSize: 15, cursor: "pointer" });
+
+  return (
+    <>
+      <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, letterSpacing: 1, margin: "4px 0 10px" }}>RUNS</div>
+      {sorted.length === 0 ? (
+        <div style={{ fontFamily: FONT_BODY, color: C.textFaint, fontSize: 17, marginBottom: 20 }}>No runs logged yet. Log one on your Tuesday Run Day.</div>
+      ) : (
+        <>
+          <div style={{ background: C.bgRaised, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14, marginBottom: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
+              <TrendingUp size={14} color={C.signal} />
+              <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.text, letterSpacing: 1 }}>PACE (MIN/KM)</div>
+            </div>
+            <div style={{ fontFamily: FONT_BODY, fontSize: 15, color: C.textDim, marginBottom: 10 }}>
+              Higher on the chart means faster.{RUN_AVG_TYPES.includes(filter) ? ` ${runTypeLabel(filter)} pace is the avg, whole session.` : ""}
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+              <button onClick={() => setFilter("all")} style={pill(filter === "all")}>All</button>
+              {types.map((t) => <button key={t.id} onClick={() => setFilter(t.id)} style={pill(filter === t.id)}>{t.label}</button>)}
+            </div>
+            {shown.length ? <PaceChart runs={shown} showLine={filter !== "all"} /> : <div style={{ fontFamily: FONT_BODY, color: C.textFaint, fontSize: 16 }}>No {runTypeLabel(filter).toLowerCase()} runs yet.</div>}
+          </div>
+
+          {[...sorted].reverse().map((r) => {
+            const note = runPaceNote(r.runType);
+            return (
+              <div key={r.id} style={{ background: C.bgCard, border: `1px solid ${C.line}`, borderLeft: `4px solid ${RUN_TYPE_COLORS[r.runType] || C.signal}`, borderRadius: 8, padding: 12, marginBottom: 8, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                <div>
+                  <div style={{ fontFamily: FONT_BODY, fontWeight: 600, color: C.text, fontSize: 17 }}>{runTypeLabel(r.runType)} · {fmtKm(r.distanceKm)} km</div>
+                  <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, marginTop: 2 }}>{fmtRunDate(r.date)}</div>
+                  <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textDim, marginTop: 2 }}>W{r.week} · {fmtRunTime(r.seconds)}{r.rpe != null ? ` · RPE ${r.rpe}` : ""}</div>
+                </div>
+                <div style={{ textAlign: "right", flexShrink: 0 }}>
+                  <div style={{ fontFamily: FONT_MONO, fontSize: 19, color: C.signal, fontWeight: 700 }}>{fmtPace(runPaceSec(r))} /km</div>
+                  {note && <div style={{ fontFamily: FONT_MONO, fontSize: 14, color: C.textFaint, marginTop: 2 }}>{note}</div>}
+                </div>
+              </div>
+            );
+          })}
+          <div style={{ marginBottom: 20 }} />
+        </>
+      )}
+    </>
+  );
+}
+
+/* =========================================================================
    LOG TAB
    ======================================================================= */
 function SingleLineChart({ points }) {
@@ -1889,7 +2145,7 @@ function SingleLineChart({ points }) {
   );
 }
 
-function LogTab({ logs, timerLogs }) {
+function LogTab({ logs, timerLogs, runLogs }) {
   const completedDays = useMemo(() => allCompletedDays(logs), [logs]);
   const [expanded, setExpanded] = useState(null);
 
@@ -1930,6 +2186,8 @@ function LogTab({ logs, timerLogs }) {
           <MiniLineChart data={chartData} />
         </div>
       )}
+
+      <RunsSection runLogs={runLogs} />
 
       <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, letterSpacing: 1, marginBottom: 10 }}>EXERCISE HISTORY</div>
       {Object.keys(byExercise).length === 0 && <div style={{ fontFamily: FONT_BODY, color: C.textFaint, fontSize: 17, marginBottom: 20 }}>Nothing logged yet — complete a session to see progression here.</div>}
@@ -2183,7 +2441,7 @@ function TimedResults({ results, kind, onRemove }) {
   );
 }
 
-function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta, week, setWeek, engine, onOpenTimer, onTimeWorkout, activeDay, setActiveDay, blockStart }) {
+function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta, week, setWeek, engine, onOpenTimer, onTimeWorkout, activeDay, setActiveDay, blockStart, runLogs, saveRun, removeRun }) {
   const [quoteIdx] = useState(() => Math.floor(Math.random() * QUOTES.length));
   const [tipIdx] = useState(() => Math.floor(Math.random() * TIPS.length));
   const [showFinisherPicker, setShowFinisherPicker] = useState(false);
@@ -2248,11 +2506,19 @@ function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta
             </button>
             <TimedResults results={dayMeta?.timedResults} kind="sim" onRemove={(r) => saveDayMeta(active.key, { timedResults: (dayMeta.timedResults || []).filter((x) => x !== r) })} />
           </>
-        ) : (
-          <>
-            <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, letterSpacing: 1, margin: "16px 0 8px" }}>{session.strengthHeading || "STRENGTH"}</div>
+        ) : (() => {
+          // Most days show strength first, then conditioning. Days marked condFirst
+          // (the hyrox2 run day) flip that, so the run and its log come before the prehab.
+          const condFirst = !!session.condFirst;
+          const strengthSection = (
+            <>
+            <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, letterSpacing: 1, margin: condFirst ? "20px 0 8px" : "16px 0 8px" }}>{session.strengthHeading || "STRENGTH"}</div>
             {session.strength.map((ex) => <ExerciseCard key={ex.id} ex={ex} week={week} logs={logs} dayType={session.dayType} onSave={saveEntry} />)}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "20px 0 8px" }}>
+            </>
+          );
+          const condSection = (
+            <>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: condFirst ? "16px 0 8px" : "20px 0 8px" }}>
               <div style={{ fontFamily: FONT_MONO, fontSize: 15, color: C.textFaint, letterSpacing: 1 }}>{session.condHeading || "CONDITIONING"} · {session.conditioningLabel || "MIXED SESSION"}</div>
               <button onClick={() => onTimeWorkout(`${session.dayType} Finisher`, session.conditioning, { dayKey: active.key, week, kind: "cond" })} style={{ display: "flex", alignItems: "center", gap: 4, background: "none", border: "none", color: C.signal, fontFamily: FONT_MONO, fontSize: 15, cursor: "pointer" }}><TimerIcon size={13} /> Time it</button>
             </div>
@@ -2269,6 +2535,7 @@ function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta
               </div>
             ))}
             <TimedResults results={dayMeta?.timedResults} kind="cond" onRemove={(r) => saveDayMeta(active.key, { timedResults: (dayMeta.timedResults || []).filter((x) => x !== r) })} />
+            {session.runType && <RunLogBox session={session} week={week} dayKey={active.key} blockStart={blockStart} runLogs={runLogs} onSave={saveRun} onRemove={removeRun} />}
             {showFinisherPicker ? (
               <FinisherPicker
                 activeKey={session.conditioningKey}
@@ -2281,8 +2548,10 @@ function ProgramTab({ profile, logs, equipment, template, saveEntry, saveDayMeta
                 <RotateCcw size={13} /> Select New Workout
               </button>
             )}
-          </>
-        )}
+            </>
+          );
+          return condFirst ? <>{condSection}{strengthSection}</> : <>{strengthSection}{condSection}</>;
+        })()}
 
         {started && !completed && (
           <button onClick={() => finishWorkout(active.key, session.dayType)} style={{ marginTop: 20, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: "none", border: `1px solid ${C.hazard}`, borderRadius: 8, padding: "14px", color: C.hazard, fontFamily: FONT_DISPLAY, fontSize: 19, letterSpacing: 1, textTransform: "uppercase", cursor: "pointer" }}>
@@ -2623,6 +2892,7 @@ function App() {
   const [profile, setProfile] = useState(undefined);
   const [logs, setLogs] = useState({});
   const [timerLogs, setTimerLogs] = useState([]);
+  const [runLogs, setRunLogs] = useState([]);
   const [equipment, setEquipment] = useState(DEFAULT_EQUIPMENT);
   const [template, setTemplate] = useState("default");
   const [week, setWeek] = useState(1);
@@ -2641,6 +2911,7 @@ function App() {
       const p = await loadKey("profile", null);
       const l = await loadKey("logs", {});
       const tl = await loadKey("timerLogs", []);
+      const rl = await loadKey("runLogs", []); // added later: older phones have no runLogs yet, so this falls back to []
       const eq = await loadKey("equipment", DEFAULT_EQUIPMENT);
       const tmpl = await loadKey("template", "default");
       const wk = await loadKey("currentWeek", 1);
@@ -2648,7 +2919,7 @@ function App() {
       const pw = await loadKey("programWeeks", BASE_PROGRAM_WEEKS);
       const bs = await loadKey("blockStart", null);
       setProgramLength(pw || BASE_PROGRAM_WEEKS); // must happen before any component reads PHASES
-      setProfile(p); setLogs(l || {}); setTimerLogs(tl || []); setEquipment({ ...DEFAULT_EQUIPMENT, ...(eq || {}) }); setTemplate(tmpl || "default"); setWeek(wk || 1);
+      setProfile(p); setLogs(l || {}); setTimerLogs(tl || []); setRunLogs(Array.isArray(rl) ? rl : []); setEquipment({ ...DEFAULT_EQUIPMENT, ...(eq || {}) }); setTemplate(tmpl || "default"); setWeek(wk || 1);
       setRaceDate(rd || null); setProgramWeeksState(pw || BASE_PROGRAM_WEEKS); setBlockStart(bs || null);
     })();
   }, []);
@@ -2694,9 +2965,9 @@ function App() {
 
   const handleOnboard = async (p) => { setProfile(p); await saveKey("profile", p); };
   const handleReset = async () => {
-    if (!window.confirm("Reset your program? This clears your 1RMs and logged sessions.")) return;
-    setProfile(null); setLogs({}); setTimerLogs([]);
-    await saveKey("profile", null); await saveKey("logs", {}); await saveKey("timerLogs", []);
+    if (!window.confirm("Reset your program? This clears your 1RMs, logged sessions and runs.")) return;
+    setProfile(null); setLogs({}); setTimerLogs([]); setRunLogs([]);
+    await saveKey("profile", null); await saveKey("logs", {}); await saveKey("timerLogs", []); await saveKey("runLogs", []);
     setShowSettings(false);
   };
   const handleSaveEquipment = async (eq) => {
@@ -2719,7 +2990,7 @@ function App() {
   };
 
   const handleExportData = () => {
-    const data = { profile, logs, timerLogs, equipment, template, currentWeek: week, raceDate, programWeeks: programWeeksState, blockStart, exportedAt: new Date().toISOString(), appVersion: "my-trainer-v1" };
+    const data = { profile, logs, timerLogs, runLogs, equipment, template, currentWeek: week, raceDate, programWeeks: programWeeksState, blockStart, exportedAt: new Date().toISOString(), appVersion: "my-trainer-v1" };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -2737,6 +3008,8 @@ function App() {
     if (data.profile) { setProfile(data.profile); await saveKey("profile", data.profile); }
     if (data.logs) { setLogs(data.logs); await saveKey("logs", data.logs); }
     if (data.timerLogs) { setTimerLogs(data.timerLogs); await saveKey("timerLogs", data.timerLogs); }
+    // Older backups have no runLogs: leave the runs already on this phone alone.
+    if (Array.isArray(data.runLogs)) { setRunLogs(data.runLogs); await saveKey("runLogs", data.runLogs); }
     if (data.equipment) { const eq = { ...DEFAULT_EQUIPMENT, ...data.equipment }; setEquipment(eq); await saveKey("equipment", eq); }
     if (data.template) { setTemplate(data.template); await saveKey("template", data.template); }
     if (data.currentWeek) { setWeek(data.currentWeek); await saveKey("currentWeek", data.currentWeek); }
@@ -2767,6 +3040,23 @@ function App() {
       return next;
     });
   }, [week]);
+
+  // Runs live in their own list (not inside logs), so they survive "Start new block".
+  // Saving a run with an id that already exists replaces it instead of adding a duplicate.
+  const saveRun = useCallback((run) => {
+    setRunLogs((prev) => {
+      const next = prev.some((r) => r.id === run.id) ? prev.map((r) => (r.id === run.id ? run : r)) : [...prev, run];
+      saveKey("runLogs", next);
+      return next;
+    });
+  }, []);
+  const removeRun = useCallback((id) => {
+    setRunLogs((prev) => {
+      const next = prev.filter((r) => r.id !== id);
+      saveKey("runLogs", next);
+      return next;
+    });
+  }, []);
 
   const onLogTimerResult = (result) => {
     const ctx = timerContext;
@@ -2818,10 +3108,10 @@ function App() {
       ) : (
         <>
           {tab === "program" && (
-            <ProgramTab profile={profile} logs={logs} equipment={equipment} template={template} saveEntry={saveEntry} saveDayMeta={saveDayMeta} week={week} setWeek={updateWeek} engine={engine} onOpenTimer={() => setTab("timer")} onTimeWorkout={onTimeWorkout} activeDay={activeDay} setActiveDay={setActiveDay} blockStart={blockStart} />
+            <ProgramTab profile={profile} logs={logs} equipment={equipment} template={template} saveEntry={saveEntry} saveDayMeta={saveDayMeta} week={week} setWeek={updateWeek} engine={engine} onOpenTimer={() => setTab("timer")} onTimeWorkout={onTimeWorkout} activeDay={activeDay} setActiveDay={setActiveDay} blockStart={blockStart} runLogs={runLogs} saveRun={saveRun} removeRun={removeRun} />
           )}
           {tab === "timer" && <TimerTab engine={engine} onLogResult={onLogTimerResult} context={timerContext} onClearContext={() => setTimerContext(null)} />}
-          {tab === "log" && <LogTab logs={logs} timerLogs={timerLogs} />}
+          {tab === "log" && <LogTab logs={logs} timerLogs={timerLogs} runLogs={runLogs} />}
           <TabBar tab={tab} setTab={setTab} timerActive={engine.running} />
           <button onClick={() => setShowSettings(true)} title="Settings" style={{ position: "fixed", top: "calc(env(safe-area-inset-top) + 14px)", right: 14, background: C.bgRaised, border: `1px solid ${C.line}`, borderRadius: 8, width: 34, height: 34, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", zIndex: 25 }}>
             <Settings size={16} color={C.textFaint} />
